@@ -8,7 +8,7 @@
     "build": "next build",
     "start": "next start --hostname 127.0.0.1 --port 3000",
     "test": "node --experimental-transform-types --test tests/investigation-request.test.ts tests/qa-presentation.test.ts tests/auth-redirect.test.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit"
   },
   "dependencies": {
     "next": "16.4.5",
