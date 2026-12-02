@@ -46,16 +46,39 @@ test("QA persistence readiness is a read-only complete-schema check", async () =
     query: async (statement, parameters) => {
       query = statement;
       values = parameters;
-      return { rows: [{ tables: QA_PERSISTENCE_TABLES.length }] };
+      return {
+        rows: [{
+          tables: QA_PERSISTENCE_TABLES.length,
+          assistantMetadata: true,
+          assistantMetadataConstraint: true,
+        }],
+      };
     },
   });
   const incomplete = await isQaPersistenceSchemaReady({
-    query: async () => ({ rows: [{ tables: QA_PERSISTENCE_TABLES.length - 1 }] }),
+    query: async () => ({
+      rows: [{
+        tables: QA_PERSISTENCE_TABLES.length - 1,
+        assistantMetadata: false,
+        assistantMetadataConstraint: false,
+      }],
+    }),
+  });
+  const missingMetadataConstraint = await isQaPersistenceSchemaReady({
+    query: async () => ({
+      rows: [{
+        tables: QA_PERSISTENCE_TABLES.length,
+        assistantMetadata: true,
+        assistantMetadataConstraint: false,
+      }],
+    }),
   });
 
   assert.equal(ready, true);
   assert.equal(incomplete, false);
+  assert.equal(missingMetadataConstraint, false);
   assert.match(query, /to_regclass/u);
+  assert.match(query, /ck_qa_messages_assistant_metadata_object/u);
   assert.deepEqual(values, [[...QA_PERSISTENCE_TABLES]]);
 });
 
@@ -1106,7 +1129,7 @@ test("QA assistant answers structural questions only from the compact persisted 
   assert.match(complex.verified, /complejidad 10/u);
   assert.match(readme.verified, /corroborated/u);
   assert.match(entryPoints.verified, /main/u);
-  assert.equal(functions.citations.length, 0);
+  assert.equal(functions.citations.some((citation) => citation.type === "code_symbol"), true);
 });
 
 test("QA assistant route persists server-created messages and remains project scoped", async () => {

@@ -63,6 +63,7 @@ const qaJobIndexes = [
   "idx_qa_analysis_jobs_status",
   "idx_qa_analysis_job_events_job_sequence",
 ];
+const qaAssistantMessageMetadataConstraint = "ck_qa_messages_assistant_metadata_object";
 const retrievalTraceConstraints = [
   "uq_documents_id_project_source",
   "pk_retrieval_events",
@@ -371,6 +372,31 @@ async function detectMigrationState(
     return signature?.tables === 0 && signature.indexes === 0 && !signature.trigger
       ? "pending"
       : "partial";
+  }
+
+  if (migration.version === "011") {
+    const result = await client.query<{
+      column: boolean;
+      constraint: boolean;
+    }>(`
+      SELECT
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'qa_conversation_messages'
+            AND column_name = 'assistant_metadata'
+        ) AS "column",
+        EXISTS (
+          SELECT 1
+          FROM pg_constraint
+          WHERE conrelid = to_regclass('public.qa_conversation_messages')
+            AND conname = $1
+        ) AS "constraint"
+    `, [qaAssistantMessageMetadataConstraint]);
+    const signature = result.rows[0];
+    if (signature?.column && signature.constraint) return "applied";
+    return !signature?.column && !signature?.constraint ? "pending" : "partial";
   }
 
   return "pending";

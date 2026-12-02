@@ -20,6 +20,7 @@ export interface QaConversationMemoryStore {
     authorUserId: string | null,
     role: QaConversationMessageRecord["role"],
     body: string,
+    assistantMetadata?: unknown | null,
   ): Promise<QaConversationMessageRecord | null>;
 }
 

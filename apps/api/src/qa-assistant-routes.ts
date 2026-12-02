@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import {
   answerQaQuestion,
   assistantResponseForHistory,
+  assistantResponseMetadata,
   type QaAssistantGenerationProvider,
 } from "./qa-assistant.js";
 import type {
@@ -22,6 +23,7 @@ interface QaAssistantStore {
     authorUserId: string | null,
     role: QaConversationMessageRecord["role"],
     body: string,
+    assistantMetadata?: unknown | null,
   ): Promise<QaConversationMessageRecord | null>;
 }
 
@@ -85,6 +87,7 @@ export function registerQaAssistantRoutes(app: FastifyInstance, options: QaAssis
         null,
         "assistant",
         assistantResponseForHistory(answer),
+        assistantResponseMetadata(answer),
       );
       if (!userMessage || !assistantMessage) {
         return reply.code(503).send({ error: "No se pudo confirmar la persistencia de la respuesta." });

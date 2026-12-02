@@ -52,6 +52,33 @@ Los reportes de benchmark son artefactos ignorados bajo `reports/csharp-roslyn-b
 3. Preparar empaquetado/despliegue del ensamblado Release junto con la API. El build API no exige .NET para que JS/TS/Python continúen funcionando; el comando explícito es `npm.cmd --prefix apps/api run build:csharp-analyzer`.
 4. No aplicar migraciones a PostgreSQL habitual ni tocar `.env`, `sentinelops-ai-postgres-1`, `sentinelops-ai_postgres_data` ni el puerto 5432.
 
+## Bloque en curso: QA local con evidencia estructural y Ollama
+
+Base de este bloque: `main` en `bcf5f586cd38e1f77b90560814856dfc89b06be1`. Los cambios están sin publicar.
+
+Implementado:
+
+- `qa-assistant-context.ts` construye un contexto acotado, sin cuerpos de código, desde un único análisis, proyecto y revisión autorizados. Selecciona hallazgos, símbolos, relaciones, métricas, manifiestos, afirmaciones de documentación y archivos inspeccionados; conserva tipo, identidad, ubicación, hashes y commit cuando se retuvieron.
+- Las respuestas deterministas y las generativas pueden citar cualquiera de esas fuentes verificadas. El servidor acepta únicamente IDs acuñados por el Context Builder para ese análisis; IDs inexistentes, de otro alcance o JSON inválido se rechazan y se conserva el fallback determinista.
+- El adaptador local sigue siendo explícitamente opcional (`QA_ASSISTANT_GENERATION_ENABLED=true`). Envía al orquestador un contrato JSON limitado a 700 tokens y 30 segundos, no llama a `/ready`, y no bloquea QA si Ollama no está disponible. La UI distingue explicación local usada, no disponible o rechazada sin convertir una interpretación en hecho verificado.
+- La respuesta asistente se guarda con metadatos estructurados de modo/generación/citas. La migración aditiva `011_add_qa_assistant_response_metadata.sql` añade únicamente `assistant_metadata JSONB` y una restricción de objeto. El readiness de memoria exige ambas piezas sin migrar por su cuenta; por ello una base con 009/010 pero sin 011 informa indisponibilidad honestamente.
+
+Validaciones comprobadas:
+
+- `npm.cmd test --workspace=@sentinelops/api`: PASS, 207 pruebas.
+- `npm.cmd test --workspace=@sentinelops/web`: PASS, 23 pruebas.
+- Typechecks y builds de API y web: PASS.
+- `pytest services/ai-orchestrator/tests/test_app.py`: PASS, 40 pruebas.
+- Fixtures Roslyn: PASS.
+- `npm.cmd --prefix apps/api run test:postgres`: PASS previamente con PostgreSQL temporal; aplicó 001–011 y volvió a ejecutar las migraciones de forma idempotente. No usó PostgreSQL habitual.
+- Ollama se comprobó mediante su API local: `qwen3.5:4b`, `qwen3:8b` y `qwen3-embedding:0.6b` estaban instalados. Una llamada fría de chat a través de FastAPI agotó el límite de 90 s mientras el modelo se cargaba; una llamada posterior fue correcta. El smoke del adaptador API→FastAPI→Ollama usó `qwen3.5:4b`, devolvió una explicación JSON validada en 6.64 s y cuatro citas estructurales ya autorizadas. No se enviaron cuerpos de código ni se usaron proveedores remotos.
+
+Límites actuales:
+
+- La salida del relevo que ejecutó el recorrido PostgreSQL con generación real fue truncada por el entorno de herramientas. No usar esa salida como prueba independiente de un HTTP E2E generativo completo, aunque no quedaron contenedores temporales y el PostgreSQL habitual siguió `running/healthy` en 5432.
+- Browser E2E no se hizo en este bloque; las validaciones de conversación persistida y UI son HTTP/contrato y pruebas automatizadas. La reevaluación UCC completa sigue pendiente de cuota GitHub.
+- No se ejecutó Product Gate V2 ni Reliability Gate; ambos permanecen fuera del alcance de QA local.
+
 ## Límites y estado final del bloque
 
 - Generación local/Ollama no se invocó; la asistencia C# es determinista y se limita al índice persistido.

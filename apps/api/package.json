@@ -19,9 +19,10 @@
     "test:csharp-analyzer": "dotnet run --project ../../services/csharp-code-intelligence/tests/SentinelOps.CSharpAnalyzer.Tests.csproj --configuration Release",
     "benchmark:csharp-code-intelligence": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs scripts/csharp-code-intelligence-benchmark.ts",
     "evaluate:csharp-repository": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs scripts/evaluate-csharp-repository.ts",
+    "smoke:qa-assistant-ollama": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs scripts/qa-assistant-ollama-smoke.ts",
     "build": "node ../../node_modules/typescript/bin/tsc --project tsconfig.json",
     "start": "node --env-file-if-exists=../../.env dist/server.js",
-    "test": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs --test tests/app.test.ts tests/ingestion.test.ts tests/inc001-evaluation.test.ts tests/auth-security.test.ts tests/inc001-isolated-runner.test.ts tests/verified-fact-engine.test.ts tests/deterministic-investigation.test.ts tests/qa-analysis.test.ts",
+    "test": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs --test tests/app.test.ts tests/ingestion.test.ts tests/inc001-evaluation.test.ts tests/auth-security.test.ts tests/inc001-isolated-runner.test.ts tests/verified-fact-engine.test.ts tests/deterministic-investigation.test.ts tests/qa-analysis.test.ts tests/qa-assistant-context.test.ts",
     "typecheck": "node ../../node_modules/typescript/bin/tsc --project tsconfig.json --noEmit",
     "typecheck:runner": "node ../../node_modules/typescript/bin/tsc --ignoreConfig --noEmit --strict --target es2022 --module nodenext --moduleResolution nodenext --esModuleInterop --skipLibCheck scripts/run-inc001-evaluation.ts scripts/inc001-runner-lifecycle.ts tests/inc001-isolated-runner.test.ts"
   },

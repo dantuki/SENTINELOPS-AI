@@ -19,7 +19,13 @@ export interface QaPersistenceSchemaQueryable {
   query(
     text: string,
     values: unknown[],
-  ): Promise<{ rows: Array<{ tables: number }> }>;
+  ): Promise<{
+    rows: Array<{
+      tables: number;
+      assistantMetadata: boolean;
+      assistantMetadataConstraint: boolean;
+    }>;
+  }>;
 }
 
 /** Returns false for an incomplete schema and never performs a write. */
@@ -28,12 +34,30 @@ export async function isQaPersistenceSchemaReady(
 ): Promise<boolean> {
   const result = await client.query(
     `
-      SELECT count(*)::integer AS tables
-      FROM unnest($1::text[]) AS expected(name)
-      WHERE to_regclass('public.' || expected.name) IS NOT NULL
+      SELECT
+        (
+          SELECT count(*)::integer
+          FROM unnest($1::text[]) AS expected(name)
+          WHERE to_regclass('public.' || expected.name) IS NOT NULL
+        ) AS tables,
+        EXISTS (
+          SELECT 1
+          FROM information_schema.columns
+          WHERE table_schema = 'public'
+            AND table_name = 'qa_conversation_messages'
+            AND column_name = 'assistant_metadata'
+        ) AS "assistantMetadata",
+        EXISTS (
+          SELECT 1
+          FROM pg_constraint
+          WHERE conname = 'ck_qa_messages_assistant_metadata_object'
+            AND conrelid = 'public.qa_conversation_messages'::regclass
+        ) AS "assistantMetadataConstraint"
     `,
     [[...QA_PERSISTENCE_TABLES]],
   );
 
-  return result.rows[0]?.tables === QA_PERSISTENCE_TABLES.length;
+  return result.rows[0]?.tables === QA_PERSISTENCE_TABLES.length &&
+    result.rows[0]?.assistantMetadata === true &&
+    result.rows[0]?.assistantMetadataConstraint === true;
 }

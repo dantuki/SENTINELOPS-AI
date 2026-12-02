@@ -8,6 +8,7 @@ import { AuthRepository } from "../src/auth-repository.js";
 import { defaultSecurityConfig } from "../src/auth-security.js";
 import { buildApp } from "../src/app.js";
 import { ProductRepository } from "../src/product-repository.js";
+import { createOptionalLocalQaAssistantProvider } from "../src/qa-assistant.js";
 import { registerQaAssistantRoutes } from "../src/qa-assistant-routes.js";
 import { QaConversationRepository } from "../src/qa-conversation-repository.js";
 import { registerQaConversationRoutes } from "../src/qa-conversation-routes.js";
@@ -119,7 +120,12 @@ test("authenticated QA import persists Python AST facts and restores them after 
   });
   registerQaRoutes(app, { sourceStore: sources, conversationStore: conversations, fetchImpl: githubFixtureFetch() });
   registerQaConversationRoutes(app, conversations);
-  registerQaAssistantRoutes(app, { conversationStore: conversations });
+  registerQaAssistantRoutes(app, {
+    conversationStore: conversations,
+    ...(process.env.QA_ASSISTANT_REAL_E2E === "true"
+      ? { generationProvider: createOptionalLocalQaAssistantProvider() }
+      : {}),
+  });
   try {
     const suffix = randomBytes(6).toString("hex");
     const admin = (await pool.query<{ id: string }>(
@@ -167,7 +173,32 @@ test("authenticated QA import persists Python AST facts and restores them after 
       payload: { analysisRunId: analysisRun.id, question: "¿Qué funciones se identificaron?" },
     });
     assert.equal(answer.statusCode, 200);
-    assert.match(JSON.stringify(answer.json()), /analyze/u);
+    const answerData = answer.json() as {
+      data: {
+        answer: {
+          mode: string;
+          citations: Array<{ type: string; projectId: string; analysisId: string; commitSha: string }>;
+          generation: { status: string; model?: string };
+        };
+        messages: { assistant: { assistantMetadata: { kind: string; answer: { generation: { status: string } } } };
+        };
+      };
+    };
+    assert.match(JSON.stringify(answerData), /analyze/u);
+    assert.ok(answerData.data.answer.citations.some((citation) =>
+      citation.type === "code_symbol" &&
+      citation.projectId === project.id &&
+      citation.analysisId === payload.data.analysis.analysisId,
+    ));
+    assert.equal(answerData.data.messages.assistant.assistantMetadata.kind, "qa_assistant_response_v1");
+    assert.equal(
+      answerData.data.messages.assistant.assistantMetadata.answer.generation.status,
+      process.env.QA_ASSISTANT_REAL_E2E === "true" ? "used" : "not_requested",
+    );
+    if (process.env.QA_ASSISTANT_REAL_E2E === "true") {
+      assert.equal(answerData.data.answer.mode, "generative");
+      assert.equal(answerData.data.answer.generation.model, "qwen3.5:4b");
+    }
     const pinned = await app.inject({
       method: "PATCH",
       url: `/api/projects/${project.id}/qa/conversations/${payload.data.conversation.id}`,
@@ -190,6 +221,16 @@ test("authenticated QA import persists Python AST facts and restores them after 
       [analysisRun.id],
     );
     assert.equal(JSON.stringify(stored.rows[0]?.summary).includes("return eval(value)"), false);
+    const storedAssistantMetadata = await pool.query<{ metadata: { kind: string; answer: { citations: unknown[] } } | null }>(
+      `SELECT assistant_metadata AS metadata
+       FROM qa_conversation_messages
+       WHERE conversation_id = $1::uuid AND role = 'assistant'
+       ORDER BY created_at DESC, id DESC
+       LIMIT 1`,
+      [payload.data.conversation.id],
+    );
+    assert.equal(storedAssistantMetadata.rows[0]?.metadata?.kind, "qa_assistant_response_v1");
+    assert.ok(Array.isArray(storedAssistantMetadata.rows[0]?.metadata?.answer.citations));
   } finally {
     await app.close();
     await pool.end();

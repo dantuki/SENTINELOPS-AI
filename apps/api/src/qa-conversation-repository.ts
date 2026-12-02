@@ -19,6 +19,11 @@ export interface QaConversationMessageRecord {
   authorUserId: string | null;
   role: "user" | "assistant" | "system";
   body: string;
+  /**
+   * Optional bounded metadata for server-authored assistant answers. It never
+   * retains repository bodies or excerpts; historic rows legitimately omit it.
+   */
+  assistantMetadata: unknown | null;
   createdAt: Date;
 }
 
@@ -88,6 +93,7 @@ export interface QaPersistedStructuralIndex {
     parseDiagnostics: number;
     constructCounts?: Record<string, number>;
     symbols: Array<{
+      id?: string;
       name: string;
       qualifiedName?: string;
       kind: string;
@@ -104,6 +110,17 @@ export interface QaPersistedStructuralIndex {
       resolved: boolean;
       resolution: "resolved" | "partially_resolved" | "unresolved";
     }>;
+    physicalLines?: number;
+    codeLines?: number | null;
+    cyclomaticComplexity?: number | null;
+    maxNesting?: number | null;
+    metricPrecision?: {
+      physicalLines: string;
+      codeLines: string;
+      cyclomaticComplexity: string;
+      maxNesting: string;
+    };
+    truncated?: boolean;
   }>;
   documentationClaims: Array<{
     id: string;
@@ -112,6 +129,8 @@ export interface QaPersistedStructuralIndex {
     readmeLine: number;
     status: string;
     observedPath?: string;
+    filePath?: string;
+    contentSha256?: string;
   }>;
   manifests?: Array<{
     path: string;
@@ -131,7 +150,8 @@ const CONVERSATION_COLUMNS = `
 `;
 const MESSAGE_COLUMNS = `
   id AS "id", conversation_id AS "conversationId", project_id AS "projectId",
-  author_user_id AS "authorUserId", role AS "role", body AS "body", created_at AS "createdAt"
+  author_user_id AS "authorUserId", role AS "role", body AS "body",
+  assistant_metadata AS "assistantMetadata", created_at AS "createdAt"
 `;
 const RUN_COLUMNS = `
   id AS "id", project_id AS "projectId", conversation_id AS "conversationId",
@@ -152,6 +172,7 @@ function compactStructuralIndex(report: QaAnalysisReport): QaPersistedStructural
   let remainingRelations = 512;
   const files = report.codeIntelligence.analyzedFiles.slice(0, 96).map((file) => {
     const symbols = file.symbols.slice(0, Math.max(0, remainingSymbols)).map((symbol) => ({
+      id: symbol.id,
       name: symbol.name,
       ...(symbol.qualifiedName ? { qualifiedName: symbol.qualifiedName } : {}),
       kind: symbol.kind,
@@ -176,6 +197,12 @@ function compactStructuralIndex(report: QaAnalysisReport): QaPersistedStructural
       language: file.language,
       status: file.status,
       parseDiagnostics: file.parseDiagnostics,
+      physicalLines: file.physicalLines,
+      codeLines: file.codeLines,
+      cyclomaticComplexity: file.cyclomaticComplexity,
+      maxNesting: file.maxNesting,
+      metricPrecision: file.metricPrecision,
+      truncated: file.truncated,
       ...(file.constructCounts ? { constructCounts: Object.fromEntries(Object.entries(file.constructCounts)) } : {}),
       symbols,
       relations,
@@ -191,6 +218,8 @@ function compactStructuralIndex(report: QaAnalysisReport): QaPersistedStructural
         readmeLine: claim.readmeLine,
         status: claim.status,
         ...(claim.observedPath ? { observedPath: claim.observedPath } : {}),
+        filePath: readme.path,
+        contentSha256: readme.contentSha256,
       })))
       .slice(0, 96),
     manifests: report.codeIntelligence.manifests.slice(0, 32).map((manifest) => ({
@@ -370,17 +399,18 @@ export class QaConversationRepository {
     authorUserId: string | null,
     role: QaConversationMessageRecord["role"],
     body: string,
+    assistantMetadata: unknown | null = null,
   ): Promise<QaConversationMessageRecord | null> {
     return withTransaction(this.pool, async (client) => {
       const message = await client.query<QaConversationMessageRecord>(`
-        INSERT INTO qa_conversation_messages (project_id, conversation_id, author_user_id, role, body)
-        SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5
+        INSERT INTO qa_conversation_messages (project_id, conversation_id, author_user_id, role, body, assistant_metadata)
+        SELECT $1::uuid, $2::uuid, $3::uuid, $4, $5, $6::jsonb
         WHERE EXISTS (
           SELECT 1 FROM qa_conversations
           WHERE id = $2::uuid AND project_id = $1::uuid
         )
         RETURNING ${MESSAGE_COLUMNS}
-      `, [projectId, conversationId, authorUserId, role, body]);
+      `, [projectId, conversationId, authorUserId, role, body, assistantMetadata === null ? null : JSON.stringify(assistantMetadata)]);
       const record = message.rows[0] ?? null;
       if (!record) return null;
       await client.query(`

@@ -57,10 +57,30 @@ function isConversation(value: unknown): value is QaConversation {
 }
 
 function isConversationMessage(value: unknown): value is QaConversationMessage {
-  return typeof value === "object" && value !== null &&
+  if (!(typeof value === "object" && value !== null &&
     "id" in value && typeof value.id === "string" &&
     "role" in value && ["user", "assistant", "system"].includes(String(value.role)) &&
-    "body" in value && typeof value.body === "string";
+    "body" in value && typeof value.body === "string")) return false;
+  if (!("assistantMetadata" in value)) return true;
+  const metadata = value.assistantMetadata;
+  return metadata === null || (
+    typeof metadata === "object" && metadata !== null &&
+    "kind" in metadata && metadata.kind === "qa_assistant_response_v1" &&
+    "answer" in metadata && isQaAssistantResponse(metadata.answer)
+  );
+}
+
+function answerFromConversationMessage(message: QaConversationMessage): QaAssistantResponse | undefined {
+  const metadata = message.assistantMetadata;
+  return metadata?.kind === "qa_assistant_response_v1" && isQaAssistantResponse(metadata.answer)
+    ? metadata.answer
+    : undefined;
+}
+
+function citationLocation(citation: QaAssistantResponse["citations"][number]): string {
+  if (!citation.filePath) return "Ubicación no retenida";
+  if (typeof citation.startLine !== "number") return citation.filePath;
+  return `${citation.filePath}:${citation.startLine}${typeof citation.endLine === "number" && citation.endLine !== citation.startLine ? `–${citation.endLine}` : ""}`;
 }
 
 function isWorkspace(value: unknown): value is Workspace {
@@ -531,6 +551,7 @@ export function QaWorkspace() {
                 id: message.id,
                 role: message.role === "user" ? "user" : "assistant",
                 text: message.body,
+                ...(answerFromConversationMessage(message) ? { answer: answerFromConversationMessage(message) } : {}),
               })));
             }
           }
@@ -594,6 +615,7 @@ export function QaWorkspace() {
         id: message.id,
         role: message.role === "user" ? "user" : "assistant",
         text: message.body,
+        ...(answerFromConversationMessage(message) ? { answer: answerFromConversationMessage(message) } : {}),
       })));
       setHistoryError("");
     } catch {
@@ -827,14 +849,23 @@ export function QaWorkspace() {
               {message.answer?.citations.length ? (
                 <ul className="qa-answer-citations" aria-label="Referencias verificadas">
                   {message.answer.citations.map((citation) => (
-                    <li key={`${citation.findingId}:${citation.contentSha256}`}>
-                      <code>{citation.filePath}:{citation.startLine}–{citation.endLine}</code>
-                      <small>{citation.contentSha256}</small>
+                    <li key={citation.evidenceId}>
+                      <strong>{citation.type.replaceAll("_", " ")}</strong>
+                      <code>{citationLocation(citation)}</code>
+                      <small>{citation.contentSha256 ?? citation.label}</small>
                     </li>
                   ))}
                 </ul>
               ) : null}
+              {message.answer ? (
+                <p className="qa-evidence-note">
+                  {message.answer.generation.status === "used"
+                    ? `Interpretación local: ${message.answer.generation.model ?? "modelo local"}. Los hechos y referencias fueron validados por el servidor.`
+                    : "Respuesta determinista a partir del informe persistido."}
+                </p>
+              ) : null}
               {message.answer?.generation.status === "unavailable" ? <p className="qa-evidence-note">La explicación local no estuvo disponible; se conservó la respuesta determinista.</p> : null}
+              {message.answer?.generation.status === "rejected" ? <p className="qa-evidence-note">La explicación local no cumplió el contrato de referencias; se conservó la respuesta determinista.</p> : null}
             </article>
           ))}
           {persistedAnalyses.map((analysis) => <HistoricalAnalysisReport key={analysis.id} analysis={analysis} />)}
@@ -881,11 +912,15 @@ export function QaWorkspace() {
               <button type="submit" disabled={!question.trim() || isAsking}>{isAsking ? "Consultando…" : "Preguntar"}</button>
             </div>
             <p>La respuesta se limita a referencias persistidas de este análisis. Shift+Enter añade una línea.</p>
+            {isAsking ? <p className="qa-evidence-note" role="status">Consultando evidencia persistida y, si está habilitada, una explicación local.</p> : null}
             <div className="qa-question-suggestions" aria-label="Preguntas sugeridas">
               <button type="button" onClick={() => setQuestion("¿Qué encontraste?")}>Qué encontraste</button>
               <button type="button" onClick={() => setQuestion("¿Dónde ocurre?")}>Ver ubicaciones</button>
               <button type="button" onClick={() => setQuestion("¿Qué pruebas se ejecutaron?")}>Estado de pruebas</button>
               <button type="button" onClick={() => setQuestion("¿Cómo lo corrijo?")}>Cómo corregir</button>
+              <button type="button" onClick={() => setQuestion("¿Qué funciones y clases se identificaron?")}>Símbolos</button>
+              <button type="button" onClick={() => setQuestion("¿Cuál es la función más compleja?")}>Complejidad</button>
+              <button type="button" onClick={() => setQuestion("¿Qué partes no se analizaron?")}>Límites</button>
             </div>
           </form>
         ) : null}

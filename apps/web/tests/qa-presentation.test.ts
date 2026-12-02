@@ -172,9 +172,25 @@ test("QA job and assistant presentation contracts reject malformed server state"
   }), true);
   assert.equal(isQaAssistantResponse({
     mode: "deterministic", verified: "Hecho verificado.", interpretation: "no usar",
-    citations: [{ findingId: "qa-1", filePath: "src/index.ts", startLine: 1, endLine: 1, contentSha256: "a".repeat(64) }],
+    citations: [{
+      type: "code_symbol",
+      evidenceId: "symbol-1",
+      label: "función handle",
+      projectId: "project-1",
+      analysisId: "qa-111111111111111111111111",
+      commitSha: "abc123",
+      filePath: "src/index.ts",
+      startLine: 1,
+      endLine: 1,
+      contentSha256: "a".repeat(64),
+    }],
     limitations: ["Sin cuerpos."], generation: { status: "not_requested" },
   }), true);
+  assert.equal(isQaAssistantResponse({
+    mode: "deterministic", verified: "Hecho verificado.",
+    citations: [{ type: "code_symbol", evidenceId: "wrong" }],
+    limitations: [], generation: { status: "not_requested" },
+  }), false);
   assert.equal(isQaAssistantResponse({ mode: "hallucinated" }), false);
 });
 

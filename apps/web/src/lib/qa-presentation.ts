@@ -120,6 +120,10 @@ export interface QaConversationMessage {
   authorUserId: string | null;
   role: "user" | "assistant" | "system";
   body: string;
+  assistantMetadata?: {
+    kind: "qa_assistant_response_v1";
+    answer: QaAssistantResponse;
+  } | null;
   createdAt: string;
 }
 
@@ -181,11 +185,17 @@ export interface QaAssistantResponse {
   verified: string;
   interpretation?: string;
   citations: Array<{
-    findingId: string;
-    filePath: string;
-    startLine: number;
-    endLine: number;
-    contentSha256: string;
+    type: "finding" | "code_symbol" | "structural_relation" | "metric" | "manifest" | "documentation_claim" | "inspected_file";
+    evidenceId: string;
+    label: string;
+    projectId: string;
+    analysisId: string;
+    commitSha: string;
+    filePath?: string;
+    startLine?: number;
+    endLine?: number;
+    contentSha256?: string;
+    findingId?: string;
   }>;
   limitations: string[];
   generation: {
@@ -439,11 +449,17 @@ export function isQaAssistantResponse(value: unknown): value is QaAssistantRespo
     (!("interpretation" in value) || typeof value.interpretation === "string") &&
     Array.isArray(value.citations) &&
     value.citations.every((citation) => isRecord(citation) &&
-      typeof citation.findingId === "string" &&
-      typeof citation.filePath === "string" &&
-      typeof citation.startLine === "number" &&
-      typeof citation.endLine === "number" &&
-      typeof citation.contentSha256 === "string",
+      ["finding", "code_symbol", "structural_relation", "metric", "manifest", "documentation_claim", "inspected_file"].includes(String(citation.type)) &&
+      typeof citation.evidenceId === "string" &&
+      typeof citation.label === "string" &&
+      typeof citation.projectId === "string" &&
+      typeof citation.analysisId === "string" &&
+      typeof citation.commitSha === "string" &&
+      (!("filePath" in citation) || typeof citation.filePath === "string") &&
+      (!("startLine" in citation) || typeof citation.startLine === "number") &&
+      (!("endLine" in citation) || typeof citation.endLine === "number") &&
+      (!("contentSha256" in citation) || typeof citation.contentSha256 === "string") &&
+      (!("findingId" in citation) || typeof citation.findingId === "string"),
     ) &&
     isStringArray(value.limitations) &&
     isRecord(value.generation) &&

@@ -43,7 +43,7 @@ const pythonExecutable = resolve(
   process.platform === "win32" ? "Scripts" : "bin",
   process.platform === "win32" ? "python.exe" : "python",
 );
-const migrations = ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010"];
+const migrations = ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"];
 const termination = new TerminationController();
 
 function throwIfTerminated(): void {
