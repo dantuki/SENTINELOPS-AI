@@ -41,10 +41,17 @@ export interface QaAnalysisReport {
       parsedFileCount: number;
       symbolCount: number;
       relationCount: number;
-      languageCounts: { javascript: number; typescript: number; python: number; unsupported: number };
+      languageCounts: { javascript: number; typescript: number; python: number; csharp: number; unsupported: number };
       parseDiagnosticCount: number;
       unavailablePythonFileCount: number;
+      unavailableCsharpFileCount: number;
     };
+    analyzedFiles?: Array<{
+      path: string;
+      language: string;
+      status: string;
+      symbols: Array<{ id: string; name: string; qualifiedName?: string; kind: string; startLine: number; endLine: number }>;
+    }>;
   };
   limitations: string[];
   testExecution: {
@@ -212,9 +219,19 @@ export interface QaPersistedAnalysis {
       parsedFileCount: number;
       symbolCount: number;
       relationCount: number;
-      languageCounts: { javascript: number; typescript: number; python?: number; unsupported: number };
+      languageCounts: { javascript: number; typescript: number; python?: number; csharp?: number; unsupported: number };
       parseDiagnosticCount: number;
       unavailablePythonFileCount?: number;
+      unavailableCsharpFileCount?: number;
+      structuralIndex?: {
+        files: Array<{
+          path: string;
+          contentSha256: string;
+          language: string;
+          status: string;
+          symbols: Array<{ name: string; qualifiedName?: string; kind: string; startLine: number; endLine: number }>;
+        }>;
+      };
     };
     limitations: string[];
     testExecution: {
@@ -262,7 +279,8 @@ function isCodeIntelligenceSummary(value: unknown): boolean {
     ["javascript", "typescript", "unsupported"].every(
       (key) => typeof languageCounts[key] === "number",
     ) &&
-    (!("python" in languageCounts) || typeof languageCounts.python === "number")
+    (!("python" in languageCounts) || typeof languageCounts.python === "number") &&
+    (!("csharp" in languageCounts) || typeof languageCounts.csharp === "number")
   );
 }
 

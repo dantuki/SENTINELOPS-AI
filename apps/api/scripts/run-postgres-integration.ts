@@ -36,6 +36,7 @@ const cidfilePath = resolve(tmpdir(), `${containerName}.cid`);
 const apiDirectory = fileURLToPath(new URL("../", import.meta.url));
 const repositoryRoot = resolve(apiDirectory, "..", "..");
 const orchestratorDirectory = resolve(repositoryRoot, "services", "ai-orchestrator");
+const csharpAnalyzerProject = resolve(repositoryRoot, "services", "csharp-code-intelligence", "SentinelOps.CSharpAnalyzer.csproj");
 const pythonExecutable = resolve(
   orchestratorDirectory,
   ".venv",
@@ -405,6 +406,10 @@ async function main(): Promise<void> {
       [serviceKey],
     );
     await waitForPythonAstService(pythonAstService, pythonAstPort);
+
+    // This builds SentinelOps' own parser only; it never restores, builds, or
+    // executes the imported repository fixture.
+    run("dotnet", ["build", csharpAnalyzerProject, "--configuration", "Release"]);
 
     const env = {
       ...migrationEnvironment(port),

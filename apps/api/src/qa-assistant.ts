@@ -97,6 +97,14 @@ function structuralAnswer(
       ? `Dependencias sintácticas no resueltas: ${imports.slice(0, 20).join("; ")}. No prueban carga ni ejecución en tiempo de ejecución.`
       : "No hay relaciones de importación retenidas en el índice estructural de esta muestra.";
   }
+  if (/relaci[oó]n|herencia|interface|implementa|usa tipos?/u.test(normalized)) {
+    const relations = index.files.flatMap((file) => file.relations
+      .filter((relation) => ["extends", "implements", "uses_type", "calls"].includes(relation.kind))
+      .map((relation) => `${file.path}:${relation.startLine} ${relation.from} —${relation.kind}→ ${relation.to} (${relation.resolution})`));
+    return relations.length > 0
+      ? `Relaciones sintácticas retenidas: ${relations.slice(0, 24).join("; ")}. “resolved” solo acredita una declaración dentro de la unidad analizada; las demás no prueban enlace ni ejecución interarchivo.`
+      : "No hay relaciones estructurales retenidas para esta muestra; no se infiere su ausencia en archivos no seleccionados.";
+  }
   if (/entry.?point|punto.*entrada|exporta/u.test(normalized)) {
     const exports = index.files.flatMap((file) => file.relations
       .filter((relation) => relation.kind === "exports" && relation.resolution === "resolved")
@@ -106,6 +114,28 @@ function structuralAnswer(
       : "El índice no retuvo exportaciones explícitas o puntos de entrada sintácticos para esta muestra; no se infiere la ausencia de entradas en el repositorio completo.";
   }
   const symbols = index.files.flatMap((file) => file.symbols.map((symbol) => ({ ...symbol, file })));
+  if (/controlador|controller/u.test(normalized)) {
+    const controllers = symbols.filter((symbol) => /controller$/iu.test(symbol.name));
+    return controllers.length > 0
+      ? `Controladores estructurales retenidos: ${controllers.map((symbol) => `${symbol.qualifiedName ?? symbol.name} (${symbol.file.path}:${symbol.startLine}–${symbol.endLine})`).join("; ")}. La clasificación se basa en nombre/símbolo, no en rutas HTTP resueltas.`
+      : "El índice no retuvo clases con sufijo Controller; eso no demuestra que no existan controladores fuera de la muestra.";
+  }
+  if (/servicio|service/u.test(normalized)) {
+    const services = symbols.filter((symbol) => /service$/iu.test(symbol.name));
+    return services.length > 0
+      ? `Servicios estructurales retenidos: ${services.map((symbol) => `${symbol.qualifiedName ?? symbol.name} (${symbol.file.path}:${symbol.startLine}–${symbol.endLine})`).join("; ")}. Esta es una clasificación por identidad declarada, no una prueba de invocación.`
+      : "El índice no retuvo símbolos con sufijo Service; no se infiere que el repositorio completo carezca de servicios.";
+  }
+  if (/d[oó]nde.*prueba|agregar.*prueba|tests?/u.test(normalized)) {
+    const testProjects = (index.manifests ?? []).filter((manifest) => manifest.isTestProject).map((manifest) => manifest.path);
+    const complex = symbols
+      .filter((symbol) => typeof symbol.cyclomaticComplexity === "number")
+      .sort((left, right) => (right.cyclomaticComplexity ?? 0) - (left.cyclomaticComplexity ?? 0))[0];
+    const recommendation = complex
+      ? `El mejor candidato basado en una métrica es ${complex.qualifiedName ?? complex.name} (${complex.file.path}:${complex.startLine}–${complex.endLine}), con complejidad ${complex.cyclomaticComplexity}.`
+      : "El índice no retuvo métricas de complejidad de métodos para priorizar una ubicación.";
+    return `${recommendation} ${testProjects.length > 0 ? `Proyectos de prueba declarados: ${testProjects.join(", ")}.` : "No se retuvo un proyecto de prueba declarado; eso no prueba que no exista fuera de la muestra."} Es una recomendación de cobertura, no un hallazgo de defecto.`;
+  }
   if (/complej|m[aá]s compleja/u.test(normalized)) {
     const mostComplex = symbols
       .filter((symbol) => typeof symbol.cyclomaticComplexity === "number")

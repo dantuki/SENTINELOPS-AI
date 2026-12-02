@@ -1,5 +1,6 @@
 import { analyzeQaProject, type QaAnalysisReport } from "./qa-analysis.js";
 import { requestPythonAstMetrics } from "./python-code-intelligence-client.js";
+import { requestCsharpAstMetrics } from "./csharp-code-intelligence-client.js";
 import {
   GithubImportError,
   importPublicGithubRepository,
@@ -187,12 +188,14 @@ export async function executeQaAnalysis(input: {
     selectedFiles: imported.files.length,
   });
   const pythonMetrics = await requestPythonAstMetrics(imported.files);
+  const csharpMetrics = await requestCsharpAstMetrics(imported.files);
   const analysis = analyzeQaProject({
     repositoryUrl: imported.canonicalUrl,
     revision: imported.revision,
     files: imported.files,
     inventory: imported.inventory,
     pythonMetrics,
+    csharpMetrics,
   });
   await input.onProgress?.({
     stage: "verifying_findings",

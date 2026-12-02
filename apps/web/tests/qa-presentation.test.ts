@@ -191,16 +191,21 @@ test("the QA presentation contract preserves source evidence and rejects malform
     analysis: {
       ...fixture.analysis,
       codeIntelligence: {
-        version: "qa-code-intelligence-v2",
+        version: "qa-code-intelligence-v3",
         summary: {
           analyzedFileCount: 2,
           parsedFileCount: 1,
           symbolCount: 3,
           relationCount: 2,
-          languageCounts: { javascript: 0, typescript: 0, python: 1, unsupported: 0 },
+          languageCounts: { javascript: 0, typescript: 0, python: 0, csharp: 1, unsupported: 0 },
           parseDiagnosticCount: 0,
-          unavailablePythonFileCount: 1,
+          unavailablePythonFileCount: 0,
+          unavailableCsharpFileCount: 0,
         },
+        analyzedFiles: [{
+          path: "src/OrdersController.cs", language: "csharp", status: "parsed",
+          symbols: [{ id: "controller", name: "OrdersController", qualifiedName: "Demo.OrdersController", kind: "class", startLine: 3, endLine: 20 }],
+        }],
       },
     },
   }), true);

@@ -3,6 +3,7 @@ import {
   analyzeRepositoryCode,
   findDynamicEvalCalls,
   type QaCodeIntelligenceReport,
+  type QaCsharpAstFileMetrics,
   type QaPythonAstFileMetrics,
 } from "./code-intelligence.js";
 
@@ -77,6 +78,7 @@ export interface QaAnalysisInput {
   files: QaSourceFile[];
   inventory: QaRepositoryInventory;
   pythonMetrics?: QaPythonAstFileMetrics[];
+  csharpMetrics?: QaCsharpAstFileMetrics[];
 }
 
 export interface QaAnalysisReport {
@@ -167,6 +169,8 @@ function detectStack(files: readonly QaSourceFile[]): string[] {
   }
   if ([...paths].some((path) => /\.(?:jsx|tsx)$/u.test(path))) stacks.push("React");
   if ([...paths].some((path) => /\.py$/u.test(path))) stacks.push("Python");
+  if ([...paths].some((path) => /\.cs$/u.test(path))) stacks.push("C#");
+  if ([...paths].some((path) => /(?:\.csproj|\.slnx?)$/u.test(path))) stacks.push(".NET");
   return stacks;
 }
 
@@ -189,13 +193,14 @@ function hasDeclaredScript(value: unknown, scriptName: string): boolean {
 export function analyzeQaProject(input: QaAnalysisInput): QaAnalysisReport {
   const files = [...input.files].sort((left, right) => comparePaths(left.path, right.path));
   const findings: QaFinding[] = [];
-  const codeIntelligence = analyzeRepositoryCode(files, input.pythonMetrics);
+  const codeIntelligence = analyzeRepositoryCode(files, input.pythonMetrics, input.csharpMetrics);
   const checksPerformed = [
     "Inventario de metadatos y selección acotada por categorías",
     "Detección de stack mediante manifiestos y extensiones",
     "Configuración declarada de pruebas y lint",
     "Patrones estáticos de claves privadas y llamadas dinámicas con AST en TypeScript/JavaScript",
     "Estructura Python mediante AST estándar cuando el servicio interno acotado está disponible",
+    "Estructura C# mediante Roslyn en un proceso local aislado cuando el componente está disponible",
   ];
   const packageFile = files.find((file) => file.path === "package.json");
 
@@ -318,7 +323,7 @@ export function analyzeQaProject(input: QaAnalysisInput): QaAnalysisReport {
     }
     for (const symbol of codeFile.symbols) {
       if (
-        (symbol.kind === "function" || symbol.kind === "async_function" || symbol.kind === "method") &&
+        (symbol.kind === "function" || symbol.kind === "async_function" || symbol.kind === "method" || symbol.kind === "constructor") &&
         (symbol.cyclomaticComplexity ?? 0) >= 10
       ) {
         findings.push(finding({
@@ -330,6 +335,53 @@ export function analyzeQaProject(input: QaAnalysisInput): QaAnalysisReport {
           whyItMatters: "Más rutas sintácticas pueden hacer más difícil revisar y cubrir el comportamiento, pero no prueban un defecto.",
           recommendation: "Considera separar decisiones independientes y añadir pruebas para las rutas críticas antes de modificar el comportamiento.",
           evidence: evidenceFor(source, symbol.startLine),
+        }));
+      }
+      if (
+        codeFile.language === "csharp" &&
+        (symbol.kind === "method" || symbol.kind === "constructor") &&
+        symbol.endLine - symbol.startLine + 1 >= 80
+      ) {
+        findings.push(finding({
+          ruleId: "qa.quality.csharp_long_method",
+          category: "quality",
+          importance: "warning",
+          title: "Método C# extenso",
+          description: `${symbol.qualifiedName ?? symbol.name} ocupa ${symbol.endLine - symbol.startLine + 1} líneas (umbral sintáctico 80). Esto es una métrica, no un defecto demostrado.`,
+          whyItMatters: "Un método extenso puede dificultar revisión y cobertura de pruebas, pero su tamaño por sí solo no prueba un error.",
+          recommendation: "Revisa si sus responsabilidades o decisiones pueden separarse sin modificar el comportamiento comprobado.",
+          evidence: evidenceFor(source, symbol.startLine),
+        }));
+      }
+    }
+    if (codeFile.language !== "csharp") continue;
+    for (const relation of codeFile.relations) {
+      if (relation.kind === "sql_interpolated") {
+        findings.push(finding({
+          ruleId: "qa.security.csharp_sql_interpolation",
+          category: "security",
+          importance: "warning",
+          title: "SQL construido mediante interpolación C#",
+          description: "Roslyn observó una cadena interpolada pasada al constructor SqlCommand. Es un candidato verificable para revisión; el análisis no conoce el origen ni sanitización de cada valor.",
+          whyItMatters: "La interpolación SQL puede producir inyección si incorpora entradas no confiables sin parametrización.",
+          recommendation: "Prefiere parámetros de base de datos y confirma el origen de cada valor interpolado antes de clasificar el riesgo como explotable.",
+          evidence: evidenceFor(source, relation.startLine),
+        }));
+      }
+      if (
+        relation.kind === "calls" &&
+        /(?:^|\.)Process\.Start$/u.test(relation.to) &&
+        relation.callSafety?.commandIsConstant === false
+      ) {
+        findings.push(finding({
+          ruleId: "qa.security.csharp_process_start_nonliteral",
+          category: "security",
+          importance: "warning",
+          title: "Process.Start recibe un argumento no literal",
+          description: "Roslyn observó Process.Start con un primer argumento que no es un literal de cadena. Esto no demuestra que el valor sea controlable por un atacante.",
+          whyItMatters: "La ejecución de procesos con argumentos dinámicos puede ampliar la superficie de inyección cuando dichos valores provienen de entradas no confiables.",
+          recommendation: "Verifica el origen del argumento, aplica una lista permitida y evita construir comandos a partir de datos externos.",
+          evidence: evidenceFor(source, relation.startLine),
         }));
       }
     }

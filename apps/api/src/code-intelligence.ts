@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import ts from "typescript-compiler-api";
 
-export const QA_CODE_INTELLIGENCE_VERSION = "qa-code-intelligence-v2";
+export const QA_CODE_INTELLIGENCE_VERSION = "qa-code-intelligence-v3";
 
 export type QaMetricPrecision = "exact_under_model" | "approximate" | "unknown" | "not_applicable";
-export type QaCodeLanguage = "javascript" | "typescript" | "python";
+export type QaCodeLanguage = "javascript" | "typescript" | "python" | "csharp";
 export type QaCodeFileStatus = "parsed" | "syntax_error" | "unavailable";
 
 export interface CodeIntelligenceSourceFile {
@@ -18,19 +18,25 @@ export interface QaCodeSymbol {
   id: string;
   name: string;
   qualifiedName?: string;
-  kind: "class" | "function" | "async_function" | "interface" | "method" | "type" | "variable";
+  kind: "class" | "function" | "async_function" | "interface" | "method" | "type" | "variable" |
+    "namespace" | "record" | "struct" | "enum" | "constructor" | "property" | "field" | "event" | "delegate";
   exported: boolean;
   startLine: number;
   endLine: number;
   parameterCount: number | null;
   decoratorCount?: number;
   cyclomaticComplexity?: number | null;
+  accessibility?: "public" | "private" | "protected" | "internal" | "private_protected" | "protected_internal";
+  modifiers?: string[];
+  isAsync?: boolean;
+  genericParameterCount?: number;
+  attributes?: string[];
 }
 
 export type QaRelationResolution = "resolved" | "partially_resolved" | "unresolved";
 
 export interface QaCodeRelation {
-  kind: "calls" | "declares" | "exports" | "extends" | "implements" | "imports" | "from_imports";
+  kind: "calls" | "declares" | "exports" | "extends" | "implements" | "imports" | "from_imports" | "uses_type" | "sql_interpolated";
   from: string;
   to: string;
   startLine: number;
@@ -62,6 +68,27 @@ export interface QaConstructCounts {
   decorator: number;
 }
 
+/** C# counts under Roslyn's documented syntax-only model. */
+export interface QaCsharpConstructCounts {
+  if: number;
+  else: number;
+  switch: number;
+  switchExpression: number;
+  for: number;
+  foreach: number;
+  while: number;
+  do: number;
+  try: number;
+  catch: number;
+  finally: number;
+  using: number;
+  await: number;
+  return: number;
+  throw: number;
+  booleanCondition: number;
+  conditional: number;
+}
+
 export interface QaCodeFileMetrics {
   path: string;
   contentSha256: string;
@@ -78,7 +105,7 @@ export interface QaCodeFileMetrics {
     maxNesting: QaMetricPrecision;
   };
   parseDiagnostics: number;
-  constructCounts?: QaConstructCounts;
+  constructCounts?: QaConstructCounts | QaCsharpConstructCounts;
   symbols: QaCodeSymbol[];
   relations: QaCodeRelation[];
   truncated: boolean;
@@ -88,6 +115,12 @@ export interface QaCodeFileMetrics {
 export interface QaPythonAstFileMetrics extends Omit<QaCodeFileMetrics, "language" | "symbols"> {
   language: "python";
   symbols: Array<Omit<QaCodeSymbol, "exported">>;
+}
+
+/** Validated, body-free facts produced by the local isolated Roslyn process. */
+export interface QaCsharpAstFileMetrics extends Omit<QaCodeFileMetrics, "language" | "constructCounts"> {
+  language: "csharp";
+  constructCounts: QaCsharpConstructCounts;
 }
 
 export interface QaReadmeFacts {
@@ -116,6 +149,11 @@ export interface QaManifestFacts {
   scripts: string[];
   dependencyCount: number;
   developmentDependencyCount: number;
+  kind?: "node" | "dotnet_project" | "dotnet_solution" | "dotnet_configuration";
+  targetFrameworks?: string[];
+  projectReferences?: string[];
+  packageReferences?: string[];
+  isTestProject?: boolean;
 }
 
 export interface QaCodeIntelligenceReport {
@@ -128,9 +166,10 @@ export interface QaCodeIntelligenceReport {
     parsedFileCount: number;
     symbolCount: number;
     relationCount: number;
-    languageCounts: { javascript: number; typescript: number; python: number; unsupported: number };
+    languageCounts: { javascript: number; typescript: number; python: number; csharp: number; unsupported: number };
     parseDiagnosticCount: number;
     unavailablePythonFileCount: number;
+    unavailableCsharpFileCount: number;
   };
   limitations: string[];
 }
@@ -458,6 +497,44 @@ function corroborateReadmeClaims(
 }
 
 function analyzeManifest(file: CodeIntelligenceSourceFile): QaManifestFacts {
+  const path = file.path.toLowerCase();
+  if (path.endsWith(".csproj") || path.endsWith(".props") || path.endsWith(".targets")) {
+    const targetFrameworks = [...file.content.matchAll(/<TargetFramework(?:s)?>\s*([^<]+?)\s*<\/TargetFramework(?:s)?>/giu)]
+      .flatMap((match) => match[1]?.split(";").map((value) => value.trim()).filter(Boolean) ?? [])
+      .slice(0, 32);
+    const projectReferences = [...file.content.matchAll(/<ProjectReference\b[^>]*\bInclude\s*=\s*["']([^"']+)["'][^>]*\/?\s*>/giu)]
+      .map((match) => match[1]!).slice(0, 64);
+    const packageReferences = [...file.content.matchAll(/<PackageReference\b[^>]*\bInclude\s*=\s*["']([^"']+)["'][^>]*\/?\s*>/giu)]
+      .map((match) => match[1]!).slice(0, 128);
+    const isTestProject = /<IsTestProject>\s*true\s*<\/IsTestProject>|(?:xunit|nunit|mstest|microsoft\.net\.test\.sdk)/iu.test(file.content);
+    return {
+      path: file.path,
+      contentSha256: file.contentSha256,
+      status: /<Project\b/iu.test(file.content) ? "valid" : "invalid",
+      scripts: [],
+      dependencyCount: packageReferences.length,
+      developmentDependencyCount: 0,
+      kind: "dotnet_project",
+      targetFrameworks,
+      projectReferences,
+      packageReferences,
+      isTestProject,
+    };
+  }
+  if (path.endsWith(".sln") || path.endsWith(".slnx")) {
+    const projectReferences = [...file.content.matchAll(/(?:Project\([^\r\n]+?\)\s*=\s*"[^"]+",\s*"|<Project\b[^>]*\bPath\s*=\s*["'])([^"']+)/giu)]
+      .map((match) => match[1]!).slice(0, 128);
+    return {
+      path: file.path,
+      contentSha256: file.contentSha256,
+      status: /(?:Microsoft Visual Studio Solution File|<Solution\b)/iu.test(file.content) ? "valid" : "invalid",
+      scripts: [],
+      dependencyCount: 0,
+      developmentDependencyCount: 0,
+      kind: "dotnet_solution",
+      projectReferences,
+    };
+  }
   try {
     const parsed: unknown = JSON.parse(file.content);
     if (!parsed || typeof parsed !== "object") throw new Error("manifest is not an object");
@@ -478,6 +555,7 @@ function analyzeManifest(file: CodeIntelligenceSourceFile): QaManifestFacts {
       scripts,
       dependencyCount: dependencies,
       developmentDependencyCount: developmentDependencies,
+      kind: "node",
     };
   } catch {
     return {
@@ -518,6 +596,29 @@ function unavailablePythonFile(file: CodeIntelligenceSourceFile): QaCodeFileMetr
   };
 }
 
+function unavailableCsharpFile(file: CodeIntelligenceSourceFile): QaCodeFileMetrics {
+  return {
+    path: file.path,
+    contentSha256: file.contentSha256,
+    language: "csharp",
+    status: "unavailable",
+    physicalLines: file.content === "" ? 0 : file.content.split(/\r?\n/u).length,
+    codeLines: null,
+    cyclomaticComplexity: null,
+    maxNesting: null,
+    metricPrecision: {
+      physicalLines: "exact_under_model",
+      codeLines: "unknown",
+      cyclomaticComplexity: "unknown",
+      maxNesting: "unknown",
+    },
+    parseDiagnostics: 0,
+    symbols: [],
+    relations: [],
+    truncated: false,
+  };
+}
+
 function normalizePythonMetrics(input: QaPythonAstFileMetrics): QaCodeFileMetrics {
   return {
     ...input,
@@ -533,6 +634,7 @@ function normalizePythonMetrics(input: QaPythonAstFileMetrics): QaCodeFileMetric
 export function analyzeRepositoryCode(
   files: readonly CodeIntelligenceSourceFile[],
   pythonMetrics: readonly QaPythonAstFileMetrics[] = [],
+  csharpMetrics: readonly QaCsharpAstFileMetrics[] = [],
 ): QaCodeIntelligenceReport {
   const analyzedFiles: QaCodeFileMetrics[] = [];
   const readmes: QaReadmeFacts[] = [];
@@ -540,7 +642,9 @@ export function analyzeRepositoryCode(
   let unsupported = 0;
   let pythonFiles = 0;
   let unavailablePythonFileCount = 0;
+  let unavailableCsharpFileCount = 0;
   const pythonByPath = new Map(pythonMetrics.map((metric) => [metric.path, metric]));
+  const csharpByPath = new Map(csharpMetrics.map((metric) => [metric.path, metric]));
 
   for (const file of files) {
     const language = languageForPath(file.path);
@@ -559,11 +663,25 @@ export function analyzeRepositoryCode(
       }
       continue;
     }
+    if (/\.cs$/iu.test(file.path)) {
+      const metric = csharpByPath.get(file.path);
+      if (metric && metric.contentSha256 === file.contentSha256) {
+        analyzedFiles.push(metric);
+      } else {
+        unavailableCsharpFileCount += 1;
+        analyzedFiles.push(unavailableCsharpFile(file));
+      }
+      continue;
+    }
     if (/^(?:readme|contributing)\.md$/iu.test(file.path.split("/").at(-1) ?? "")) {
       readmes.push(analyzeReadme(file));
       continue;
     }
-    if (file.path === "package.json") {
+    if (
+      file.path === "package.json" ||
+      /(?:\.csproj|\.slnx?|\.props|\.targets)$/iu.test(file.path) ||
+      ["global.json", "directory.build.props", "directory.packages.props"].includes(file.path.toLowerCase())
+    ) {
       manifests.push(analyzeManifest(file));
       continue;
     }
@@ -574,6 +692,7 @@ export function analyzeRepositoryCode(
     javascript: analyzedFiles.filter((file) => file.language === "javascript").length,
     typescript: analyzedFiles.filter((file) => file.language === "typescript").length,
     python: pythonFiles,
+    csharp: analyzedFiles.filter((file) => file.language === "csharp").length,
     unsupported,
   };
   const corroboratedReadmes = corroborateReadmeClaims(readmes, manifests, files);
@@ -590,11 +709,13 @@ export function analyzeRepositoryCode(
       languageCounts,
       parseDiagnosticCount: analyzedFiles.reduce((total, file) => total + file.parseDiagnostics, 0),
       unavailablePythonFileCount,
+      unavailableCsharpFileCount,
     },
     limitations: [
       "El análisis TypeScript/JavaScript usa AST sobre texto ya recuperado; no crea un Program ni resuelve importaciones desde el sistema de archivos.",
       "Las relaciones de importación y llamada son sintácticas y se marcan como no resueltas; no demuestran flujo de datos, ejecución ni vulnerabilidad.",
       "El análisis Python se solicita al endpoint interno con límites de tamaño, profundidad, resultados y tiempo; si no está disponible, el informe identifica esos archivos como no analizados en vez de inferir sus estructuras.",
+      "El análisis C# usa un proceso Roslyn local y terminable que recibe solo texto, rutas lógicas y hashes; si no está disponible, los archivos C# se marcan como no analizados.",
       "La complejidad ciclomática es exacta solo bajo el modelo sintáctico documentado (base 1 más decisiones y operadores booleanos); no mide coste, cobertura ni rutas en tiempo de ejecución.",
     ],
   };

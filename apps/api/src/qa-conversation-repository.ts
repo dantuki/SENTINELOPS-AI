@@ -61,9 +61,10 @@ export interface QaPersistedAnalysisRunRecord extends QaAnalysisRunRecord {
       parsedFileCount: number;
       symbolCount: number;
       relationCount: number;
-      languageCounts: { javascript: number; typescript: number; python?: number; unsupported: number };
+      languageCounts: { javascript: number; typescript: number; python?: number; csharp?: number; unsupported: number };
       parseDiagnosticCount: number;
       unavailablePythonFileCount?: number;
+      unavailableCsharpFileCount?: number;
       structuralIndex?: QaPersistedStructuralIndex;
     };
     limitations: string[];
@@ -85,20 +86,7 @@ export interface QaPersistedStructuralIndex {
     language: string;
     status: string;
     parseDiagnostics: number;
-    constructCounts?: {
-      if: number;
-      for: number;
-      asyncFor: number;
-      while: number;
-      try: number;
-      except: number;
-      with: number;
-      asyncWith: number;
-      return: number;
-      raise: number;
-      lambda: number;
-      decorator: number;
-    };
+    constructCounts?: Record<string, number>;
     symbols: Array<{
       name: string;
       qualifiedName?: string;
@@ -124,6 +112,16 @@ export interface QaPersistedStructuralIndex {
     readmeLine: number;
     status: string;
     observedPath?: string;
+  }>;
+  manifests?: Array<{
+    path: string;
+    contentSha256: string;
+    status: string;
+    kind?: string;
+    targetFrameworks?: string[];
+    projectReferences?: string[];
+    packageReferences?: string[];
+    isTestProject?: boolean;
   }>;
 }
 
@@ -178,7 +176,7 @@ function compactStructuralIndex(report: QaAnalysisReport): QaPersistedStructural
       language: file.language,
       status: file.status,
       parseDiagnostics: file.parseDiagnostics,
-      ...(file.constructCounts ? { constructCounts: file.constructCounts } : {}),
+      ...(file.constructCounts ? { constructCounts: Object.fromEntries(Object.entries(file.constructCounts)) } : {}),
       symbols,
       relations,
     };
@@ -195,6 +193,16 @@ function compactStructuralIndex(report: QaAnalysisReport): QaPersistedStructural
         ...(claim.observedPath ? { observedPath: claim.observedPath } : {}),
       })))
       .slice(0, 96),
+    manifests: report.codeIntelligence.manifests.slice(0, 32).map((manifest) => ({
+      path: manifest.path,
+      contentSha256: manifest.contentSha256,
+      status: manifest.status,
+      ...(manifest.kind ? { kind: manifest.kind } : {}),
+      ...(manifest.targetFrameworks ? { targetFrameworks: manifest.targetFrameworks } : {}),
+      ...(manifest.projectReferences ? { projectReferences: manifest.projectReferences } : {}),
+      ...(manifest.packageReferences ? { packageReferences: manifest.packageReferences } : {}),
+      ...(manifest.isTestProject !== undefined ? { isTestProject: manifest.isTestProject } : {}),
+    })),
   };
 }
 

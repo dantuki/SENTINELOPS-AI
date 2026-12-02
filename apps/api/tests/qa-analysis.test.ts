@@ -6,7 +6,7 @@ import {
   type QaRepositoryInventory,
   type QaSourceFile,
 } from "../src/qa-analysis.js";
-import type { QaPythonAstFileMetrics } from "../src/code-intelligence.js";
+import type { QaCsharpAstFileMetrics, QaPythonAstFileMetrics } from "../src/code-intelligence.js";
 import {
   GithubImportError,
   importPublicGithubRepository,
@@ -212,6 +212,39 @@ test("GitHub import emits only stages reached by bounded repository operations",
   ]);
   assert.equal(progress.some((event) => event.stage === "analyzing_files"), false);
   assert.equal(progress[3]?.processedFiles, 0);
+});
+
+test("GitHub importer classifies C# source and .NET metadata without lifting bounded selection", async () => {
+  const files: Record<string, string> = {
+    "/repos/acme/dotnet-demo/contents/README.md": "# Demo\n",
+    "/repos/acme/dotnet-demo/contents/Demo.sln": "Microsoft Visual Studio Solution File, Format Version 12.00\n",
+    "/repos/acme/dotnet-demo/contents/src/Demo.Api/Demo.Api.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+    "/repos/acme/dotnet-demo/contents/src/Demo.Api/Controllers/OrdersController.cs": "namespace Demo; public class OrdersController {}",
+    "/repos/acme/dotnet-demo/contents/tests/Demo.Api.Tests/OrdersTests.cs": "public class OrdersTests {}",
+    "/repos/acme/dotnet-demo/contents/Directory.Build.props": "<Project />",
+  };
+  const imported = await importPublicGithubRepository("https://github.com/acme/dotnet-demo", {
+    fetchImpl: async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/repos/acme/dotnet-demo") return Response.json({ private: false, default_branch: "main" });
+      if (url.pathname === "/repos/acme/dotnet-demo/git/trees/main") {
+        return Response.json({
+          sha: "dotnet-fixture-revision",
+          truncated: false,
+          tree: Object.entries(files).map(([path, content]) => ({ path: path.replace("/repos/acme/dotnet-demo/contents/", ""), type: "blob", size: Buffer.byteLength(content) })),
+        });
+      }
+      const content = files[url.pathname];
+      return content === undefined ? new Response("not found", { status: 404 }) : Response.json({ encoding: "base64", content: Buffer.from(content).toString("base64") });
+    },
+  });
+  assert.ok(imported.files.some((item) => item.path.endsWith(".csproj")));
+  assert.ok(imported.files.some((item) => item.path.endsWith(".sln")));
+  assert.ok(imported.files.some((item) => item.path.endsWith("OrdersController.cs")));
+  assert.ok(imported.files.some((item) => item.path.endsWith("OrdersTests.cs")));
+  assert.equal(imported.inventory.categories.find((item) => item.category === "manifest")?.selected, 3);
+  assert.equal(imported.inventory.categories.find((item) => item.category === "source")?.selected, 1);
+  assert.equal(imported.inventory.testFiles.selected, 1);
 });
 
 test("GitHub QA inventories test paths outside the bounded sample and selects representative categories deterministically", async () => {
@@ -574,7 +607,7 @@ test("static QA derives bounded TypeScript AST facts without executing or resolv
     ],
   });
 
-  assert.equal(report.codeIntelligence.version, "qa-code-intelligence-v2");
+  assert.equal(report.codeIntelligence.version, "qa-code-intelligence-v3");
   assert.equal(report.codeIntelligence.summary.parsedFileCount, 1);
   assert.equal(report.codeIntelligence.summary.languageCounts.typescript, 1);
   assert.deepEqual(report.codeIntelligence.manifests[0]?.scripts, ["lint", "test"]);
@@ -644,6 +677,56 @@ test("Python AST facts drive precise rules while excluding constant shell comman
   assert.ok(report.findings.some((finding) => finding.ruleId === "qa.security.python_shell_true_nonliteral" && finding.evidence.startLine === 6));
   assert.equal(report.findings.some((finding) => finding.ruleId === "qa.security.python_shell_true_nonliteral" && finding.evidence.startLine === 5), false);
   assert.ok(report.findings.some((finding) => finding.ruleId === "qa.quality.high_cyclomatic_complexity"));
+});
+
+test("C# Roslyn facts retain symbols and produce only evidence-grounded candidate rules", () => {
+  const content = [
+    "using Microsoft.Data.SqlClient;",
+    "namespace Demo;",
+    "public class OrdersController : BaseController, IDisposable {",
+    "  public async Task<int> Create(string id) { return 1; }",
+    "}",
+  ].join("\n");
+  const csharpMetrics: QaCsharpAstFileMetrics[] = [{
+    path: "src/OrdersController.cs",
+    contentSha256: "a".repeat(64),
+    language: "csharp",
+    status: "parsed",
+    physicalLines: 5,
+    codeLines: 5,
+    cyclomaticComplexity: 2,
+    maxNesting: 1,
+    metricPrecision: { physicalLines: "exact_under_model", codeLines: "exact_under_model", cyclomaticComplexity: "exact_under_model", maxNesting: "exact_under_model" },
+    parseDiagnostics: 0,
+    constructCounts: { if: 0, else: 0, switch: 0, switchExpression: 0, for: 0, foreach: 0, while: 0, do: 0, try: 0, catch: 0, finally: 0, using: 0, await: 1, return: 1, throw: 0, booleanCondition: 0, conditional: 0 },
+    symbols: [
+      { id: "controller", name: "OrdersController", qualifiedName: "Demo.OrdersController", kind: "class", exported: false, startLine: 3, endLine: 5, parameterCount: null, cyclomaticComplexity: null, accessibility: "public", modifiers: ["public"], isAsync: false, genericParameterCount: 0, attributes: [] },
+      { id: "create", name: "Create", qualifiedName: "Demo.OrdersController.Create", kind: "method", exported: false, startLine: 4, endLine: 4, parameterCount: 1, cyclomaticComplexity: 11, accessibility: "public", modifiers: ["public", "async"], isAsync: true, genericParameterCount: 0, attributes: [] },
+    ],
+    relations: [
+      { kind: "implements", from: "Demo.OrdersController", to: "IDisposable", startLine: 3, resolved: false, resolution: "partially_resolved" },
+      { kind: "sql_interpolated", from: "Demo.OrdersController.Create", to: "SqlCommand", startLine: 4, resolved: false, resolution: "partially_resolved" },
+      { kind: "calls", from: "Demo.OrdersController.Create", to: "Process.Start", startLine: 4, resolved: false, resolution: "unresolved", callSafety: { shellTrue: false, commandIsConstant: false } },
+    ],
+    truncated: false,
+  }];
+  const report = analyzeQaProject({
+    repositoryUrl: "https://github.com/acme/csharp-demo",
+    revision: "revision-csharp",
+    inventory: inventory({ discoveredFiles: 4, selectedFiles: 2 }),
+    files: [file("Demo.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>"), file("src/OrdersController.cs", content)],
+    csharpMetrics,
+  });
+
+  assert.deepEqual(report.detectedStack, ["C#", ".NET"]);
+  assert.equal(report.codeIntelligence.summary.languageCounts.csharp, 1);
+  assert.equal(report.codeIntelligence.summary.unavailableCsharpFileCount, 0);
+  assert.equal(report.codeIntelligence.manifests[0]?.kind, "dotnet_project");
+  assert.deepEqual(report.codeIntelligence.manifests[0]?.targetFrameworks, ["net8.0"]);
+  assert.ok(report.findings.some((finding) => finding.ruleId === "qa.quality.high_cyclomatic_complexity"));
+  assert.ok(report.findings.some((finding) => finding.ruleId === "qa.security.csharp_sql_interpolation"));
+  assert.ok(report.findings.some((finding) => finding.ruleId === "qa.security.csharp_process_start_nonliteral"));
+  assert.equal(report.findings.some((finding) => finding.ruleId === "qa.security.csharp_process_start_nonliteral" && finding.evidence.startLine !== 4), false);
 });
 
 test("README comparisons do not execute instructions or claim missing selected files are absent globally", () => {

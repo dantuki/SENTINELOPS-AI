@@ -202,10 +202,26 @@ function HistoricalAnalysisReport({ analysis }: { analysis: QaPersistedAnalysis 
               {(analysis.reportSummary.codeIntelligence.unavailablePythonFileCount ?? 0) > 0
                 ? ` · ${analysis.reportSummary.codeIntelligence.unavailablePythonFileCount} Python sin AST disponible`
                 : ""}
+              {(analysis.reportSummary.codeIntelligence.unavailableCsharpFileCount ?? 0) > 0
+                ? ` · ${analysis.reportSummary.codeIntelligence.unavailableCsharpFileCount} C# sin Roslyn disponible`
+                : ""}
             </dd>
           </div>
         ) : null}
       </dl>
+      {analysis.reportSummary.codeIntelligence?.structuralIndex?.files.some((file) => file.language === "csharp" && file.symbols.length > 0) ? (
+        <div className="qa-report-section">
+          <h4>Estructura C# retenida</h4>
+          <p className="qa-evidence-note">Metadatos persistidos sin cuerpos de código: nombres, tipo, ubicación y hash de cada archivo.</p>
+          <ul className="qa-limit-list">
+            {analysis.reportSummary.codeIntelligence.structuralIndex.files
+              .filter((file) => file.language === "csharp")
+              .flatMap((file) => file.symbols.map((symbol) => ({ file, symbol })))
+              .slice(0, 24)
+              .map(({ file, symbol }) => <li key={`${file.path}:${symbol.kind}:${symbol.qualifiedName ?? symbol.name}:${symbol.startLine}`}><code>{symbol.kind} {symbol.qualifiedName ?? symbol.name}</code> · {file.path}:{symbol.startLine}–{symbol.endLine}</li>)}
+          </ul>
+        </div>
+      ) : null}
       <div className="qa-report-section">
         <h4>Hallazgos y referencias retenidas</h4>
         {analysis.findings.length > 0 ? (
@@ -226,6 +242,9 @@ function HistoricalAnalysisReport({ analysis }: { analysis: QaPersistedAnalysis 
 
 function AnalysisReport({ result }: { result: QaImportResult }) {
   const { analysis, repository } = result;
+  const csharpSymbols = analysis.codeIntelligence?.analyzedFiles
+    ?.filter((file) => file.language === "csharp")
+    .flatMap((file) => file.symbols.map((symbol) => ({ file, symbol }))) ?? [];
   const missingTestScript = analysis.findings.some((finding) => finding.ruleId === "qa.testing.missing_test_script");
   const testScriptState = analysis.inspectedFiles.some((file) => file.path === "package.json")
     ? (missingTestScript ? "No declarado en el package.json inspeccionado" : "Declarado en el package.json inspeccionado")
@@ -270,10 +289,22 @@ function AnalysisReport({ result }: { result: QaImportResult }) {
               {analysis.codeIntelligence.summary.unavailablePythonFileCount > 0
                 ? ` · ${analysis.codeIntelligence.summary.unavailablePythonFileCount} Python sin AST disponible`
                 : ""}
+              {analysis.codeIntelligence.summary.unavailableCsharpFileCount > 0
+                ? ` · ${analysis.codeIntelligence.summary.unavailableCsharpFileCount} C# sin Roslyn disponible`
+                : ""}
             </dd>
           </div>
         ) : null}
       </dl>
+      {analysis.codeIntelligence ? (
+        <div className="qa-report-section">
+          <h4>Símbolos C# identificados</h4>
+          {csharpSymbols.slice(0, 24).map(({ file, symbol }) => (
+            <p className="qa-evidence-note" key={`${file.path}:${symbol.id}`}><code>{symbol.kind} {symbol.qualifiedName ?? symbol.name}</code> · {file.path}:{symbol.startLine}–{symbol.endLine}</p>
+          ))}
+          {csharpSymbols.length === 0 ? <p className="qa-empty">No se retuvieron símbolos C# analizables en la muestra seleccionada.</p> : null}
+        </div>
+      ) : null}
       <div className="qa-report-section">
         <h4>Qué encontré</h4>
         {analysis.findings.length > 0 ? (

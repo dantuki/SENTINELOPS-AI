@@ -59,6 +59,39 @@ function githubFixtureFetch(): typeof fetch {
   };
 }
 
+function githubCsharpFixtureFetch(): typeof fetch {
+  return async (input) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/repos/acme/csharp-demo") return Response.json({ private: false, default_branch: "main" });
+    if (url.pathname === "/repos/acme/csharp-demo/git/trees/main") {
+      return Response.json({
+        sha: "qa-csharp-roslyn-fixture-v1",
+        truncated: false,
+        tree: [
+          { path: "Demo.csproj", type: "blob", size: 180 },
+          { path: "src/OrdersController.cs", type: "blob", size: 600 },
+        ],
+      });
+    }
+    const contents: Record<string, string> = {
+      "/repos/acme/csharp-demo/contents/Demo.csproj": "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+      "/repos/acme/csharp-demo/contents/src/OrdersController.cs": [
+        "namespace Demo.Api;",
+        "public class OrdersController : BaseController {",
+        "  public async Task<int> CreateAsync(string id) {",
+        "    if (id.Length > 0) { await Task.Delay(1); }",
+        "    return 1;",
+        "  }",
+        "}",
+      ].join("\n"),
+    };
+    const content = contents[url.pathname];
+    return content === undefined
+      ? new Response("not found", { status: 404 })
+      : Response.json({ encoding: "base64", content: Buffer.from(content).toString("base64") });
+  };
+}
+
 test("authenticated QA import persists Python AST facts and restores them after reload", async () => {
   const database = process.env.POSTGRES_DB;
   if (!database || !/^sentinelops_phase31_isolation_\d+$/u.test(database)) {
@@ -157,6 +190,66 @@ test("authenticated QA import persists Python AST facts and restores them after 
       [analysisRun.id],
     );
     assert.equal(JSON.stringify(stored.rows[0]?.summary).includes("return eval(value)"), false);
+  } finally {
+    await app.close();
+    await pool.end();
+  }
+});
+
+test("authenticated QA import persists Roslyn C# facts and answers from the compact index", async () => {
+  const database = process.env.POSTGRES_DB;
+  if (!database || !/^sentinelops_phase31_isolation_\d+$/u.test(database)) {
+    throw new Error("POSTGRES_DB must name the dedicated temporary integration database.");
+  }
+  const pool = new Pool({
+    host: process.env.POSTGRES_HOST,
+    port: Number(process.env.POSTGRES_PORT),
+    database,
+    user: process.env.POSTGRES_USER,
+    password: process.env.POSTGRES_PASSWORD,
+    max: 5,
+    connectionTimeoutMillis: 2_000,
+    statement_timeout: 2_000,
+    query_timeout: 2_500,
+  });
+  const auth = new AuthRepository(pool);
+  const product = new ProductRepository(pool);
+  const sources = new ProjectSourceRepository(pool);
+  const conversations = new QaConversationRepository(pool);
+  const app = buildApp({ logger: false, authRepository: auth, securityConfig: defaultSecurityConfig({ NODE_ENV: "test", SESSION_COOKIE_SECURE: "false" }) });
+  registerQaRoutes(app, { sourceStore: sources, conversationStore: conversations, fetchImpl: githubCsharpFixtureFetch() });
+  registerQaConversationRoutes(app, conversations);
+  registerQaAssistantRoutes(app, { conversationStore: conversations });
+  try {
+    const suffix = randomBytes(6).toString("hex");
+    const admin = (await pool.query<{ id: string }>("SELECT id FROM users WHERE instance_role = 'INSTANCE_ADMIN' ORDER BY created_at ASC LIMIT 1")).rows[0];
+    assert.ok(admin);
+    const owner = await auth.createUser(`qa-csharp-${suffix}@example.test`, password, admin.id, {});
+    const workspace = await product.createWorkspace({ slug: `qa-csharp-${suffix}`, name: "QA C# AST E2E" }, owner.id);
+    const project = await product.createProject(workspace.id, { slug: "csharp-ast", name: "C# AST" }, owner.id);
+    assert.ok(project);
+    const login = await app.inject({ method: "POST", url: "/api/auth/login", headers: { origin }, payload: { email: owner.email, password } });
+    const imported = await app.inject({ method: "POST", url: `/api/projects/${project.id}/qa/github`, headers: headers(sessionFrom(login)), payload: { repositoryUrl: "https://github.com/acme/csharp-demo" } });
+    assert.equal(imported.statusCode, 200);
+    const payload = imported.json() as { data: { conversation: { id: string }; analysis: { codeIntelligence: { summary: { languageCounts: { csharp: number }; unavailableCsharpFileCount: number; symbolCount: number } } } } };
+    assert.equal(payload.data.analysis.codeIntelligence.summary.languageCounts.csharp, 1);
+    assert.equal(payload.data.analysis.codeIntelligence.summary.unavailableCsharpFileCount, 0);
+    assert.ok(payload.data.analysis.codeIntelligence.summary.symbolCount >= 2);
+
+    const restored = await app.inject({ method: "GET", url: `/api/projects/${project.id}/qa/conversations/${payload.data.conversation.id}`, headers: headers(sessionFrom(login)) });
+    assert.equal(restored.statusCode, 200);
+    const restoredData = restored.json() as { data: { analyses: Array<{ id: string; reportSummary: { codeIntelligence?: { structuralIndex?: { files: Array<{ language: string; symbols: Array<{ name: string }> }> } } } }> } };
+    const analysisRun = restoredData.data.analyses[0];
+    assert.ok(analysisRun?.reportSummary.codeIntelligence?.structuralIndex?.files.some((file) => file.language === "csharp" && file.symbols.some((symbol) => symbol.name === "OrdersController")));
+
+    const answer = await app.inject({
+      method: "POST",
+      url: `/api/projects/${project.id}/qa/conversations/${payload.data.conversation.id}/assistant`,
+      headers: headers(sessionFrom(login)),
+      payload: { analysisRunId: analysisRun.id, question: "¿Qué controladores tiene?" },
+    });
+    assert.equal(answer.statusCode, 200);
+    assert.match(JSON.stringify(answer.json()), /OrdersController/u);
   } finally {
     await app.close();
     await pool.end();

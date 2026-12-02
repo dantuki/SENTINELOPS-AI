@@ -118,16 +118,16 @@ type GithubFetch = typeof fetch;
 const GITHUB_NAME = /^[A-Za-z0-9_.-]{1,100}$/u;
 const TEXT_EXTENSIONS = new Set([
   ".cjs", ".css", ".cts", ".html", ".js", ".json", ".jsx", ".md",
-  ".mjs", ".mts", ".py", ".ts", ".tsx", ".yaml", ".yml",
+  ".mjs", ".mts", ".py", ".cs", ".csproj", ".sln", ".slnx", ".props", ".targets", ".ts", ".tsx", ".yaml", ".yml",
 ]);
 const EXCLUDED_DIRECTORY = new Set([
   ".git", ".next", "build", "coverage", "dist", "node_modules", "vendor",
 ]);
 const CATEGORY_BUDGETS: Record<QaInventoryCategory, number> = {
-  manifest: 4,
+  manifest: 8,
   test_configuration: 4,
   test: 8,
-  source: 10,
+  source: 12,
   documentation: 4,
   other: 0,
 };
@@ -142,7 +142,14 @@ const CATEGORY_ORDER: readonly QaInventoryCategory[] = [
 const MANIFEST_NAMES = new Set([
   "package.json", "pyproject.toml", "requirements.txt", "setup.py", "setup.cfg",
   "pytest.ini", "tox.ini", "pom.xml", "build.gradle", "cargo.toml", "go.mod",
+  "global.json", "directory.build.props", "directory.packages.props",
 ]);
+
+function isDotnetManifestPath(path: string): boolean {
+  const fileName = path.toLowerCase().split("/").at(-1) ?? "";
+  return fileName.endsWith(".csproj") || fileName.endsWith(".sln") || fileName.endsWith(".slnx") ||
+    fileName.endsWith(".props") || fileName.endsWith(".targets");
+}
 
 function contentHash(content: string): string {
   return createHash("sha256").update(content, "utf8").digest("hex");
@@ -175,7 +182,7 @@ function isSupportedTextPath(path: string): boolean {
   const segments = path.toLowerCase().split("/");
   if (segments.some((segment) => EXCLUDED_DIRECTORY.has(segment))) return false;
   const fileName = segments.at(-1) ?? "";
-  if (fileName === "package.json" || fileName === "tsconfig.json") return true;
+  if (fileName === "package.json" || fileName === "tsconfig.json" || MANIFEST_NAMES.has(fileName) || isDotnetManifestPath(path)) return true;
   const extension = fileName.includes(".") ? `.${fileName.split(".").at(-1)}` : "";
   return TEXT_EXTENSIONS.has(extension);
 }
@@ -187,8 +194,9 @@ function isTestPath(path: string): boolean {
   return (
     segments.some((segment) => segment === "test" || segment === "tests" || segment === "__tests__") ||
     /(?:^|[._-])(?:test|spec)(?:[._-]|$)/u.test(fileName) ||
-    /^test_.+\.(?:[cm]?[jt]sx?|py)$/u.test(fileName) ||
-    /_test\.py$/u.test(fileName)
+    /^test_.+\.(?:[cm]?[jt]sx?|py|cs)$/u.test(fileName) ||
+    /_test\.(?:py|cs)$/u.test(fileName) ||
+    /(?:^|[._-])tests?(?:[._-]|$)/u.test(fileName)
   );
 }
 
@@ -196,21 +204,24 @@ function categoryForPath(path: string): QaInventoryCategory {
   const normalized = path.toLowerCase();
   const segments = normalized.split("/");
   const fileName = segments.at(-1) ?? "";
-  if (MANIFEST_NAMES.has(fileName)) return "manifest";
+  if (MANIFEST_NAMES.has(fileName) || isDotnetManifestPath(path)) return "manifest";
   if (isTestPath(path)) return "test";
   if (
     normalized.startsWith(".github/workflows/") ||
-    /(?:^|\/)(?:jest|vitest|mocha|ava|playwright|cypress|eslint|prettier|tsconfig)(?:\.|$)/u.test(normalized) ||
+    /(?:^|\/)(?:jest|vitest|mocha|ava|playwright|cypress|eslint|prettier|tsconfig|xunit|nunit|coverlet)(?:\.|$)/u.test(normalized) ||
     fileName.startsWith(".eslintrc")
   ) return "test_configuration";
   if (fileName === "readme.md" || normalized.startsWith("docs/")) return "documentation";
-  if (segments.some((segment) => ["src", "lib", "app", "server"].includes(segment))) return "source";
+  if (
+    segments.some((segment) => ["src", "lib", "app", "server", "controllers", "services", "repositories", "domain", "entities", "models"].includes(segment)) ||
+    fileName.endsWith(".cs")
+  ) return "source";
   return "other";
 }
 
 function categoryPriority(path: string): number {
   const normalized = path.toLowerCase();
-  if (normalized === "package.json" || normalized === "pyproject.toml") return 0;
+  if (normalized === "package.json" || normalized === "pyproject.toml" || isDotnetManifestPath(path)) return 0;
   if (normalized === "readme.md") return 0;
   if (normalized.startsWith(".github/workflows/")) return 0;
   return normalized.split("/").length;
