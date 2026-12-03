@@ -50,9 +50,12 @@ export interface QaAssistantContext {
   truncated: boolean;
 }
 
-const MAX_CONTEXT_EVIDENCE = 18;
-const MAX_CONTEXT_CHARS = 12_000;
-const MAX_FACT_CHARS = 900;
+// qwen3.5:4b is configured locally with a 4096-token window. Reserve space
+// for the orchestrator policy, strict JSON schema and a 700-token answer;
+// this is an input-character budget, not a token claim.
+export const QA_ASSISTANT_MAX_CONTEXT_EVIDENCE = 10;
+export const QA_ASSISTANT_MAX_CONTEXT_EVIDENCE_CHARS = 5_500;
+const MAX_FACT_CHARS = 600;
 
 interface Candidate extends QaAssistantContextEvidence {
   score: number;
@@ -270,16 +273,24 @@ export function buildQaAssistantContext(
     right.score - left.score || left.citation.evidenceId.localeCompare(right.citation.evidenceId),
   );
   const selected: QaAssistantContextEvidence[] = [];
-  let serializedChars = 0;
+  // Count the compact JSON array representation, including brackets and
+  // separators, so the published context budget is an invariant rather than
+  // an approximation. `item` is a conservative upper bound because it also
+  // contains the internal ranking score which is not emitted.
+  let serializedChars = 2;
   let truncated = false;
   for (const item of sorted) {
     const projectedSize = JSON.stringify(item).length;
-    if (selected.length >= MAX_CONTEXT_EVIDENCE || serializedChars + projectedSize > MAX_CONTEXT_CHARS) {
+    const separatorChars = selected.length === 0 ? 0 : 1;
+    if (
+      selected.length >= QA_ASSISTANT_MAX_CONTEXT_EVIDENCE ||
+      serializedChars + separatorChars + projectedSize > QA_ASSISTANT_MAX_CONTEXT_EVIDENCE_CHARS
+    ) {
       truncated = true;
       continue;
     }
     selected.push({ citation: item.citation, verifiedFact: item.verifiedFact });
-    serializedChars += projectedSize;
+    serializedChars += separatorChars + projectedSize;
   }
 
   const limitations = [

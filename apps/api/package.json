@@ -11,6 +11,7 @@
     "migrate": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs --env-file-if-exists=../../.env src/migrate.ts",
     "test:project-isolation": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs --test tests/project-isolation.integration.test.ts",
     "test:postgres": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs scripts/run-postgres-integration.ts",
+    "test:qa-generative-e2e": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs scripts/run-qa-generative-e2e.ts",
     "evaluate:inc001:isolated": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs scripts/run-inc001-evaluation.ts",
     "evaluate:inc001:deterministic": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs scripts/run-inc001-evaluation.ts --deterministic",
     "benchmark:model-capability": "node --experimental-transform-types --import=./scripts/node-ts-register.mjs scripts/model-capability-benchmark.ts",

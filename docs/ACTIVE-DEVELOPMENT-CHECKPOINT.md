@@ -81,6 +81,29 @@ Límites actuales:
 
 ## Límites y estado final del bloque
 
-- Generación local/Ollama no se invocó; la asistencia C# es determinista y se limita al índice persistido.
-- La evaluación UCC es una muestra real, no un análisis completo ni una afirmación de ausencia de defectos.
 - Ningún Product Gate V2 ni Reliability Gate se ejecutó o se declara aprobado.
+
+## Bloque completado: M4.1 — E2E generativo acotado y recuperable
+
+Base del cierre: `main` en `1741270628758ab5613047968771c7c43d6ce1cb`.
+
+Implementado y verificado:
+
+- El orquestador ofrece `POST /chat/warmup` autenticado internamente. Precarga solamente el modelo de chat, con presupuesto independiente y acotado (por defecto 120 s, máximo 180 s), `keep_alive` finito (por defecto 600 s, máximo 1800 s) y una única inferencia local concurrente. No llama a `/ready`, no exige embeddings y no registra prompts, respuestas ni secretos.
+- El runner temporal `test:qa-generative-e2e` arranca PostgreSQL y FastAPI propios, aplica 001–011 idempotentemente y usa configuración explícita de Ollama (`qwen3.5:4b`, contexto efectivo de la instancia local, salida normal de 700 tokens y `keep_alive=600 s`). Devuelve un informe JSON y log saneado en `%LOCALAPPDATA%\Temp\sentinelops-qa-generative-e2e`; no usa 5432, `.env`, el volumen ni el contenedor habituales.
+- Se redujo de forma deliberada el contexto estructural máximo de la asistencia de 18/12 000 caracteres a 10/5 500 caracteres, y de 900 a 600 caracteres por hecho. El contrato, las citas y el rechazo de una salida truncada se conservan: el cambio reserva espacio para instrucciones, esquema y salida dentro de la ventana real de 4096 tokens del runner local; no acepta `done_reason=length` como éxito.
+- La causa reproducida no fue un timeout del transporte: con `max_tokens=700`, Ollama informó `done_reason=length` tras 24 tokens en la ventana de 4096. La respuesta estructurada se rechazaba correctamente. Tras el presupuesto de contexto acotado, la respuesta generativa se validó, persistió y se recuperó sin relajar validaciones.
+
+Evidencia de ejecución real:
+
+- Antes de la primera ejecución diagnóstica, `/api/ps` no mostraba modelos cargados; el stage de precarga de chat pasó en el entorno frío. La ejecución de aceptación posterior mantuvo el modelo sólo durante el `keep_alive` temporal y pasó también con el modelo ya cargado. No se publica una cifra aislada de latencia frío/caliente porque el runner registra el resultado de cada stage, no una medición de benchmark por stage.
+- Run de aceptación: `97cb9c097831a56ce46c53bd18907cbb`; exit code `0`; duración `23 859 ms`; stages `temporary_postgres`, `temporary_orchestrator`, `chat_preload`, `migrations_001_011`, `authentication_and_isolation`, `generation_persistence_and_reload` y `cleanup`: todos `passed`.
+- La prueba recorre Fastify autenticado → contexto con evidencia → FastAPI → Ollama local → validación JSON/citas → metadatos persistidos → recarga y autorización de tercero. Comprueba que el transporte FastAPI respondió 200 antes de aceptar la respuesta generada. La importación es un fixture HTTP controlado, no una importación pública de GitHub; por tanto valida el sistema real y no la cobertura pública completa.
+- Cinco ejecuciones temporales diagnósticas anteriores fallaron de forma controlada por el `done_reason=length`; todos sus cleanups pasaron. No se seleccionaron reintentos para declarar éxito: se conservan como evidencia de causa y el único run de aceptación se hizo después de la corrección causal.
+- Una evaluación pública nueva de UCC finalizó con exit code 0 en la revisión `e2cf3344fd6e41acf13a62ed5877d631714e404a`: 150 rutas inventariadas, 22 archivos inspeccionados, 12 C# parseados y con SHA-256, y un hallazgo de mantenibilidad (`qa.quality.csharp_long_method` en `Persistence/Context/ApplicationDbContext.cs:34`). Es una muestra limitada; no atribuye vulnerabilidades ni demuestra cobertura total.
+
+Límites posteriores al cierre:
+
+- Browser E2E sigue pendiente. No se levantó un stack web temporal ni se reutilizó una sesión existente; el resultado anterior es HTTP/E2E de servicios, no una validación visual.
+- Product Gate V2 y Reliability Gate siguen fuera de alcance y no se han ejecutado ni aprobado.
+- La calidad generativa se limita al contexto estructural seleccionado, con referencias verificadas; no es análisis semántico completo del repositorio ni garantía de exactitud fuera de la evidencia retenida.

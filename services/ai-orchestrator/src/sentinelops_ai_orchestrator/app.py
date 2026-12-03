@@ -29,7 +29,16 @@ MAX_TEXT_CHARS = 20_000
 EMBEDDING_TIMEOUT_SECONDS = 30.0
 DEFAULT_CHAT_TIMEOUT_SECONDS = 90.0
 MAX_CHAT_TIMEOUT_SECONDS = 300.0
+DEFAULT_CHAT_PRELOAD_TIMEOUT_SECONDS = 120.0
+MAX_CHAT_PRELOAD_TIMEOUT_SECONDS = 180.0
+DEFAULT_CHAT_KEEP_ALIVE_SECONDS = 600
+MAX_CHAT_KEEP_ALIVE_SECONDS = 1800
 PYTHON_AST_TIMEOUT_SECONDS = 2.0
+
+# A local 4B chat model can occupy the available accelerator memory. Serializing
+# chat inference makes contention explicit rather than allowing independent
+# concurrent loads to cause an uncontrolled memory spike.
+_chat_inference_limiter = asyncio.Semaphore(1)
 
 
 def get_chat_timeout_seconds() -> float:
@@ -45,6 +54,38 @@ def get_chat_timeout_seconds() -> float:
         timeout
         if 1.0 <= timeout <= MAX_CHAT_TIMEOUT_SECONDS
         else DEFAULT_CHAT_TIMEOUT_SECONDS
+    )
+
+
+def get_chat_preload_timeout_seconds() -> float:
+    """Read the bounded, chat-only timeout used to load a cold local model."""
+    configured = os.environ.get("OLLAMA_CHAT_PRELOAD_TIMEOUT_SECONDS")
+    if configured is None:
+        return DEFAULT_CHAT_PRELOAD_TIMEOUT_SECONDS
+    try:
+        timeout = float(configured)
+    except ValueError:
+        return DEFAULT_CHAT_PRELOAD_TIMEOUT_SECONDS
+    return (
+        timeout
+        if 10.0 <= timeout <= MAX_CHAT_PRELOAD_TIMEOUT_SECONDS
+        else DEFAULT_CHAT_PRELOAD_TIMEOUT_SECONDS
+    )
+
+
+def get_chat_keep_alive_seconds() -> int:
+    """Return a finite Ollama keep-alive value; never accept an indefinite one."""
+    configured = os.environ.get("OLLAMA_CHAT_KEEP_ALIVE_SECONDS")
+    if configured is None:
+        return DEFAULT_CHAT_KEEP_ALIVE_SECONDS
+    try:
+        seconds = int(configured)
+    except ValueError:
+        return DEFAULT_CHAT_KEEP_ALIVE_SECONDS
+    return (
+        seconds
+        if 0 <= seconds <= MAX_CHAT_KEEP_ALIVE_SECONDS
+        else DEFAULT_CHAT_KEEP_ALIVE_SECONDS
     )
 
 INVESTIGATION_ANALYSIS_SCHEMA: dict[str, object] = {
@@ -179,6 +220,12 @@ class HealthResponse(BaseModel):
 
     status: Literal["ok"]
     service: str
+
+
+class ChatWarmupResponse(HealthResponse):
+    """Acknowledge an explicit chat-only local model preload."""
+
+    model: str
 
 
 class PythonAstSourceRequest(BaseModel):
@@ -729,6 +776,8 @@ async def generate_local_chat(
     max_tokens: int = 1536,
     response_format: Literal["text", "json"] = "text",
     response_schema: dict[str, object] | None = None,
+    *,
+    request_timeout_seconds: float | None = None,
 ) -> tuple[str, str]:
     """Generate a response using the local Ollama chat API."""
 
@@ -787,21 +836,38 @@ async def generate_local_chat(
             "num_predict": max_tokens,
             "temperature": 0.1,
         },
+        "keep_alive": f"{get_chat_keep_alive_seconds()}s",
     }
     if response_format == "json":
         ollama_request["format"] = response_schema or "json"
 
+    timeout_seconds = (
+        request_timeout_seconds
+        if request_timeout_seconds is not None
+        else get_chat_timeout_seconds()
+    )
     try:
-        async with httpx.AsyncClient(
-            timeout=get_chat_timeout_seconds()
-        ) as client:
-            response = await client.post(
-                f"{base_url}/api/chat",
-                json=ollama_request,
-            )
+        # The full budget includes queuing, connecting and inference. A caller
+        # cancellation releases the limiter before it receives a bounded error.
+        async with asyncio.timeout(timeout_seconds):
+            async with _chat_inference_limiter:
+                async with httpx.AsyncClient(
+                    timeout=timeout_seconds
+                ) as client:
+                    response = await client.post(
+                        f"{base_url}/api/chat",
+                        json=ollama_request,
+                    )
 
-            response.raise_for_status()
-            payload = response.json()
+                    response.raise_for_status()
+                    payload = response.json()
+
+    except TimeoutError as exc:
+        logger.warning(
+            "Local model request exceeded its bounded budget: request_ms=%.1f",
+            (time.perf_counter() - request_started) * 1000,
+        )
+        raise LocalModelTimeout from exc
 
     except httpx.TimeoutException as exc:
         logger.warning(
@@ -842,16 +908,34 @@ async def generate_local_chat(
         or payload.get("done") is not True
     ):
         logger.error(
-            "Local model returned an invalid response contract."
+            "Local model returned an invalid response contract: has_model=%s "
+            "has_message=%s content_type=%s content_length=%s done=%s done_reason=%s",
+            isinstance(payload, dict) and isinstance(payload.get("model"), str),
+            isinstance(payload, dict) and isinstance(payload.get("message"), dict),
+            (
+                type(payload.get("message", {}).get("content")).__name__
+                if isinstance(payload, dict) and isinstance(payload.get("message"), dict)
+                else "missing"
+            ),
+            (
+                len(payload["message"]["content"])
+                if isinstance(payload, dict)
+                and isinstance(payload.get("message"), dict)
+                and isinstance(payload["message"].get("content"), str)
+                else None
+            ),
+            payload.get("done") if isinstance(payload, dict) else None,
+            payload.get("done_reason") if isinstance(payload, dict) else None,
         )
         raise LocalModelResponseError
 
     if payload.get("done_reason") == "length":
         logger.warning(
             "Local model response reached its token limit: model=%s "
-            "max_tokens=%s generated_tokens=%s",
+            "max_tokens=%s prompt_tokens=%s generated_tokens=%s",
             payload["model"],
             max_tokens,
+            payload.get("prompt_eval_count"),
             payload.get("eval_count"),
         )
         raise LocalModelResponseError
@@ -859,7 +943,7 @@ async def generate_local_chat(
     logger.info(
         "Local chat inference completed: model=%s request_ms=%.1f "
         "ollama_total_ms=%s model_load_ms=%s prompt_eval_ms=%s "
-        "generation_ms=%s prompt_tokens=%s generated_tokens=%s done_reason=%s",
+        "generation_ms=%s prompt_tokens=%s generated_tokens=%s done_reason=%s keep_alive_seconds=%s",
         payload["model"],
         (time.perf_counter() - request_started) * 1000,
         _duration_ms(payload, "total_duration"),
@@ -869,6 +953,7 @@ async def generate_local_chat(
         payload.get("prompt_eval_count"),
         payload.get("eval_count"),
         payload.get("done_reason"),
+        get_chat_keep_alive_seconds(),
     )
 
     return (
@@ -880,6 +965,62 @@ async def generate_local_chat(
 def get_local_chat_generator() -> LocalChatGenerator:
     """Dependency hook that allows chat generation to be mocked in tests."""
     return generate_local_chat
+
+
+ChatPreloader = Callable[[], Awaitable[str]]
+
+
+async def preload_local_chat_model() -> str:
+    """Load only chat with a separate finite preload budget."""
+    model, _ = await generate_local_chat(
+        "Responde solo con la palabra listo.",
+        8,
+        "text",
+        None,
+        request_timeout_seconds=get_chat_preload_timeout_seconds(),
+    )
+    return model
+
+
+def get_chat_preloader() -> ChatPreloader:
+    """Dependency hook for chat-only preload tests."""
+    return preload_local_chat_model
+
+
+@app.post(
+    "/chat/warmup",
+    response_model=ChatWarmupResponse,
+    tags=["Chat"],
+    summary="Load only the configured local chat model",
+)
+async def warm_up_chat_model(
+    _service_auth: None = Depends(require_internal_service_auth),
+    preloader: ChatPreloader = Depends(get_chat_preloader),
+) -> ChatWarmupResponse:
+    """Preload chat independently from embedding readiness."""
+    try:
+        model = await preloader()
+    except LocalModelUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="Local model service is unavailable.",
+        ) from None
+    except LocalModelTimeout:
+        raise HTTPException(
+            status_code=504,
+            detail="Local chat model preload timed out.",
+        ) from None
+    except LocalModelResponseError:
+        raise HTTPException(
+            status_code=502,
+            detail="Local chat model preload returned an invalid response.",
+        ) from None
+
+    return ChatWarmupResponse(
+        status="ok",
+        service="sentinelops-ai-orchestrator",
+        model=model,
+    )
 
 
 @app.post(

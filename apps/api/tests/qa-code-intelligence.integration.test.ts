@@ -113,6 +113,20 @@ test("authenticated QA import persists Python AST facts and restores them after 
   const product = new ProductRepository(pool);
   const sources = new ProjectSourceRepository(pool);
   const conversations = new QaConversationRepository(pool);
+  let generationHttpStatus: number | null = null;
+  let generationTransportError: string | null = null;
+  const generationProvider = process.env.QA_ASSISTANT_REAL_E2E === "true"
+    ? createOptionalLocalQaAssistantProvider(process.env, async (input, init) => {
+      try {
+        const response = await fetch(input, init);
+        generationHttpStatus = response.status;
+        return response;
+      } catch (error: unknown) {
+        generationTransportError = error instanceof Error ? error.name : "unknown";
+        throw error;
+      }
+    })
+    : undefined;
   const app = buildApp({
     logger: false,
     authRepository: auth,
@@ -122,8 +136,8 @@ test("authenticated QA import persists Python AST facts and restores them after 
   registerQaConversationRoutes(app, conversations);
   registerQaAssistantRoutes(app, {
     conversationStore: conversations,
-    ...(process.env.QA_ASSISTANT_REAL_E2E === "true"
-      ? { generationProvider: createOptionalLocalQaAssistantProvider() }
+    ...(generationProvider
+      ? { generationProvider }
       : {}),
   });
   try {
@@ -191,6 +205,10 @@ test("authenticated QA import persists Python AST facts and restores them after 
       citation.analysisId === payload.data.analysis.analysisId,
     ));
     assert.equal(answerData.data.messages.assistant.assistantMetadata.kind, "qa_assistant_response_v1");
+    if (process.env.QA_ASSISTANT_REAL_E2E === "true") {
+      assert.equal(generationTransportError, null);
+      assert.equal(generationHttpStatus, 200);
+    }
     assert.equal(
       answerData.data.messages.assistant.assistantMetadata.answer.generation.status,
       process.env.QA_ASSISTANT_REAL_E2E === "true" ? "used" : "not_requested",

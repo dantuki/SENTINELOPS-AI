@@ -23,6 +23,7 @@ from sentinelops_ai_orchestrator.app import (
     LocalModelTimeout,
     LocalModelUnavailable,
     app,
+    get_chat_preloader,
     get_embedding_generator,
     get_local_chat_generator,
     get_model_readiness_checker,
@@ -429,6 +430,7 @@ def test_openapi_contains_health_embeddings_and_chat() -> None:
     assert "get" in paths["/ready"]
     assert "post" in paths["/embeddings"]
     assert "post" in paths["/chat"]
+    assert "post" in paths["/chat/warmup"]
     assert "post" in paths["/code-intelligence/python"]
     assert "post" in paths["/warmup"]
 
@@ -831,10 +833,14 @@ def test_generate_local_chat_requests_json_mode(
             }
         )
     )
+    def fake_client_factory(*, timeout: float) -> FakeOllamaAsyncClient:
+        mock_client.timeout = timeout
+        return mock_client
+
     monkeypatch.setattr(
         orchestrator.httpx,
         "AsyncClient",
-        lambda *, timeout: mock_client,
+        fake_client_factory,
     )
 
     model, response = asyncio.run(
@@ -876,6 +882,68 @@ def test_generate_local_chat_uses_a_bounded_configured_timeout(
     asyncio.run(orchestrator.generate_local_chat("Investiga INC-001."))
 
     assert mock_client.timeout == 300.0
+
+
+def test_chat_preload_uses_a_separate_bound_and_finite_keep_alive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mock_client = FakeOllamaAsyncClient(
+        response=FakeOllamaResponse(
+            {
+                "model": "qwen3.5:4b",
+                "message": {"content": "listo"},
+                "done": True,
+            }
+        )
+    )
+    monkeypatch.setenv("OLLAMA_CHAT_PRELOAD_TIMEOUT_SECONDS", "150")
+    monkeypatch.setenv("OLLAMA_CHAT_KEEP_ALIVE_SECONDS", "999999")
+
+    def fake_client_factory(*, timeout: float) -> FakeOllamaAsyncClient:
+        mock_client.timeout = timeout
+        return mock_client
+
+    monkeypatch.setattr(
+        orchestrator.httpx,
+        "AsyncClient",
+        fake_client_factory,
+    )
+
+    model = asyncio.run(orchestrator.preload_local_chat_model())
+
+    assert model == "qwen3.5:4b"
+    assert mock_client.timeout == 150.0
+    assert mock_client.request_json["keep_alive"] == "600s"
+
+
+def test_chat_warmup_is_authenticated_and_independent_of_embeddings() -> None:
+    async def preloader() -> str:
+        return "qwen3.5:4b"
+
+    app.dependency_overrides[get_chat_preloader] = lambda: preloader
+
+    response = client.post("/chat/warmup")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "ok",
+        "service": "sentinelops-ai-orchestrator",
+        "model": "qwen3.5:4b",
+    }
+
+
+def test_chat_warmup_preserves_the_preload_timeout() -> None:
+    async def preloader() -> str:
+        raise LocalModelTimeout
+
+    app.dependency_overrides[get_chat_preloader] = lambda: preloader
+
+    response = client.post("/chat/warmup")
+
+    assert response.status_code == 504
+    assert response.json() == {
+        "detail": "Local chat model preload timed out."
+    }
 
 
 def test_generate_local_chat_forwards_the_investigation_schema(

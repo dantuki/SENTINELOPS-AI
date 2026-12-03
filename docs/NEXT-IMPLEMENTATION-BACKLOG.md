@@ -2,10 +2,11 @@
 
 | Prioridad | Objetivo | Área probable | Aceptación y pruebas | Riesgo |
 | --- | --- | --- | --- | --- |
-| P0 | Integración temporal PostgreSQL | runner/migraciones | `test:postgres` verifica 001–010, RBAC, memoria, jobs y cleanup sin tocar 5432 | Docker/cleanup |
-| P0 | Browser E2E QA | web, proxy, API temporal | login→job→informe→pregunta→fijar→recargar sin mezcla de proyectos | cookies/CSRF |
+| P0 | Browser E2E QA aislado | web, proxy, API temporal | login→importación→informe→pregunta→fijar→recargar sin mezcla de proyectos, sobre stack temporal | cookies/CSRF |
+| P0 | Medición controlada de frío/caliente de chat | runner/orquestador | registrar latencia de `chat/warmup` y primera/segunda generación en entorno temporal, sin cuerpos ni credenciales | VRAM/contexto/modelo |
+| P1 | Cobertura generativa sobre repositorio público | importador/QA assistant | una importación pública con revisión, selección, hashes, respuesta y citas verificables; separar cobertura del importador de calidad de respuesta | cuota GitHub/privacidad |
 | P1 | Licencia elegida por propietario | raíz/README | licencia y metadatos coherentes | decisión legal |
-| P1 | Parser C# o no soporte explícito | servicio aislado/QA | símbolos/citas/límites/casos negativos o límite visible | falsos positivos/recursos |
+| P1 | Reglas C# de alta precisión | servicio aislado/QA | controles negativos y revisión independiente de hallazgos; mantener C# como análisis sintáctico local | falsos positivos/recursos |
 | P1 | Resolver advertencia `MODULE_TYPELESS_PACKAGE_JSON` | web package/tests | tests sin reparsing, build verde | semántica ESM |
 | P2 | Timeout más fuerte para Python AST | `python_ast.py` | caso adversarial con límites y timeout | threads no cancelables |
 | P2 | Evaluación autorizada de repos | import/harness | SHA, cuota, selección y límites reproducibles | privacidad/cuota |

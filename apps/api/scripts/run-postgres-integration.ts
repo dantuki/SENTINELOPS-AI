@@ -45,6 +45,15 @@ const pythonExecutable = resolve(
 );
 const migrations = ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"];
 const termination = new TerminationController();
+const generativeE2e = process.env.QA_ASSISTANT_REAL_E2E === "true";
+
+function stage(name: string, status: "passed" | "failed"): void {
+  if (generativeE2e) {
+    // The wrapper turns these bounded markers into a retained report without
+    // recording fixtures, passwords, tokens, or generated prose.
+    console.log(`QA_GENERATIVE_E2E_STAGE ${name} ${status}`);
+  }
+}
 
 function throwIfTerminated(): void {
   termination.throwIfTerminated("PostgreSQL integration");
@@ -143,6 +152,28 @@ async function waitForPythonAstService(process_: ManagedProcess, port: number): 
   throw new Error("Temporary Python AST service did not become healthy within 30 seconds.");
 }
 
+async function warmUpChatForGenerativeE2e(port: number, serviceKey: string): Promise<void> {
+  if (!generativeE2e) return;
+  const response = await fetch(`http://127.0.0.1:${port}/chat/warmup`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${serviceKey}` },
+    // The server enforces a dedicated 120-second preload budget. The client
+    // only allows a small connection/transport margin and never changes the
+    // normal 90-second inference budget.
+    signal: AbortSignal.timeout(125_000),
+  });
+  if (!response.ok) {
+    throw new Error(`Temporary chat preload failed with HTTP ${response.status}.`);
+  }
+  const body: unknown = await response.json();
+  if (
+    typeof body !== "object" || body === null ||
+    !("model" in body) || typeof body.model !== "string" || !body.model
+  ) {
+    throw new Error("Temporary chat preload returned an invalid response.");
+  }
+}
+
 async function waitForPostgres(port: number): Promise<void> {
   const pool = new Pool({
     host: "127.0.0.1",
@@ -217,7 +248,7 @@ async function verifyMigrations(port: number): Promise<void> {
       applied.rows.map((row) => row.version).join(",") !==
       migrations.join(",")
     ) {
-      throw new Error("Expected migration versions 001 through 010.");
+      throw new Error("Expected migration versions 001 through 011.");
     }
     const tables = await pool.query<{ missing: string[] }>(
       `
@@ -369,6 +400,7 @@ async function main(): Promise<void> {
       port,
     });
     await waitForPostgres(port);
+    stage("temporary_postgres", "passed");
 
     const serviceKey = randomBytes(32).toString("base64url");
     const pythonAstPort = await findFreeLoopbackPort();
@@ -401,11 +433,21 @@ async function main(): Promise<void> {
           SENTINELOPS_ENV: "development",
           AI_ORCHESTRATOR_API_KEY: serviceKey,
           PYTHONDONTWRITEBYTECODE: "1",
+          // This isolated QA run uses only a local, finite chat preload. It
+          // neither inherits nor changes the user's normal Ollama settings.
+          OLLAMA_BASE_URL: "http://127.0.0.1:11434",
+          OLLAMA_CHAT_MODEL: "qwen3.5:4b",
+          OLLAMA_CHAT_TIMEOUT_SECONDS: "90",
+          OLLAMA_CHAT_PRELOAD_TIMEOUT_SECONDS: "120",
+          OLLAMA_CHAT_KEEP_ALIVE_SECONDS: "600",
         },
       },
       [serviceKey],
     );
     await waitForPythonAstService(pythonAstService, pythonAstPort);
+    stage("temporary_orchestrator", "passed");
+    await warmUpChatForGenerativeE2e(pythonAstPort, serviceKey);
+    if (generativeE2e) stage("chat_preload", "passed");
 
     // This builds SentinelOps' own parser only; it never restores, builds, or
     // executes the imported repository fixture.
@@ -428,6 +470,7 @@ async function main(): Promise<void> {
     await verifyMigrations(port);
     migrate();
     await verifyMigrations(port);
+    stage("migrations_001_011", "passed");
 
     run(
       node,
@@ -442,6 +485,7 @@ async function main(): Promise<void> {
       ],
       { cwd: apiDirectory, env, printOutput: true },
     );
+    stage("authentication_and_isolation", "passed");
     run(
       node,
       [
@@ -454,6 +498,7 @@ async function main(): Promise<void> {
       ],
       { cwd: apiDirectory, env, printOutput: true },
     );
+    stage(generativeE2e ? "generation_persistence_and_reload" : "qa_persistence_and_reload", "passed");
     throwIfTerminated();
     console.log("Isolated PostgreSQL migrations and integration tests passed.");
   } catch (error: unknown) {
@@ -461,9 +506,23 @@ async function main(): Promise<void> {
   } finally {
     if (pythonAstService) {
       pythonAstStopState = await pythonAstService.stop();
+      // Uvicorn may flush the final request log while its process is being
+      // stopped, so read the bounded, redacted buffers afterwards.
+      const orchestratorDiagnostics = [
+        pythonAstService.stderr,
+        pythonAstService.stdout,
+      ].filter(Boolean).join("\n").slice(-4_000);
       if (pythonAstStopState !== "stopped") {
         operationError ??= new Error(
           `Temporary Python AST service cleanup was not verified (${pythonAstStopState}).`,
+        );
+      }
+      if (operationError !== null && orchestratorDiagnostics) {
+        const original = operationError instanceof Error
+          ? operationError.message
+          : "PostgreSQL integration execution failed.";
+        operationError = new Error(
+          `${original}; temporary orchestrator diagnostics: ${orchestratorDiagnostics}`,
         );
       }
     }
@@ -506,6 +565,7 @@ async function main(): Promise<void> {
       }
     }
     unregisterTerminationHandlers();
+    if (cleanupResult) stage("cleanup", cleanupResult.success ? "passed" : "failed");
   }
 
   if (operationError !== null || !cleanupResult.success) {

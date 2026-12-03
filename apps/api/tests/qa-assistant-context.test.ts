@@ -6,7 +6,11 @@ import {
   answerQaQuestion,
   assistantResponseMetadata,
 } from "../src/qa-assistant.js";
-import { buildQaAssistantContext } from "../src/qa-assistant-context.js";
+import {
+  buildQaAssistantContext,
+  QA_ASSISTANT_MAX_CONTEXT_EVIDENCE,
+  QA_ASSISTANT_MAX_CONTEXT_EVIDENCE_CHARS,
+} from "../src/qa-assistant-context.js";
 import type { QaPersistedAnalysisRunRecord } from "../src/qa-conversation-repository.js";
 
 const projectId = "11111111-1111-4111-8111-111111111111";
@@ -125,6 +129,27 @@ test("QA context selects body-free multi-type evidence bound to one analysis", (
     item.citation.commitSha === analysis.revision,
   ), true);
   assert.equal(context.evidence.some((item) => item.verifiedFact.includes("deploy")), true);
+});
+
+test("QA context reserves output room for a 4096-token local model window", () => {
+  const analysis = analysisFixture();
+  const index = analysis.reportSummary.codeIntelligence?.structuralIndex;
+  assert.ok(index);
+  index.files[0]!.symbols = Array.from({ length: 32 }, (_, index) => ({
+    id: `symbol-${index}`,
+    name: `VeryLongSymbol${index}${"x".repeat(300)}`,
+    kind: "function",
+    startLine: index + 1,
+    endLine: index + 1,
+    parameterCount: 1,
+    cyclomaticComplexity: 2,
+  }));
+
+  const context = buildQaAssistantContext(analysis, "¿Qué funciones se identificaron?");
+
+  assert.ok(context.evidence.length <= QA_ASSISTANT_MAX_CONTEXT_EVIDENCE);
+  assert.ok(JSON.stringify(context.evidence).length <= QA_ASSISTANT_MAX_CONTEXT_EVIDENCE_CHARS);
+  assert.equal(context.truncated, true);
 });
 
 test("QA generation accepts selected symbol evidence without a finding", async () => {
