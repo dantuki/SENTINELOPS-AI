@@ -201,6 +201,7 @@ export interface QaAssistantResponse {
   generation: {
     status: "not_requested" | "used" | "unavailable" | "rejected";
     model?: string;
+    rejectionCode?: "invalid_response_envelope" | "invalid_json" | "invalid_json_contract" | "unknown_citation_alias" | "duplicate_citation_alias" | "missing_evidence_citation" | "invalid_citation_free_limitation" | "provider_contract";
   };
 }
 
@@ -464,7 +465,14 @@ export function isQaAssistantResponse(value: unknown): value is QaAssistantRespo
     isStringArray(value.limitations) &&
     isRecord(value.generation) &&
     ["not_requested", "used", "unavailable", "rejected"].includes(String(value.generation.status)) &&
-    (!("model" in value.generation) || typeof value.generation.model === "string");
+    (!("model" in value.generation) || typeof value.generation.model === "string") &&
+    (!("rejectionCode" in value.generation) || (
+      value.generation.status === "rejected" &&
+      [
+        "invalid_response_envelope", "invalid_json", "invalid_json_contract", "unknown_citation_alias",
+        "duplicate_citation_alias", "missing_evidence_citation", "invalid_citation_free_limitation", "provider_contract",
+      ].includes(String(value.generation.rejectionCode))
+    ));
 }
 
 function isConversation(value: unknown): value is QaConversation {

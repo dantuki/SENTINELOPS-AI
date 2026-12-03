@@ -3,7 +3,8 @@
 | Prioridad | Objetivo | Área probable | Aceptación y pruebas | Riesgo |
 | --- | --- | --- | --- | --- |
 | Cerrado M4.2 | Browser E2E QA aislado | web, proxy, API temporal | PASS Chromium aislado: login→importación→informe→pregunta→fijar→recargar, rechazo seguro de generación y sin mezcla de proyectos | Fixture HTTP, no cobertura GitHub pública |
-| P0 | Medición controlada de frío/caliente de chat | runner/orquestador | registrar latencia de `chat/warmup` y primera/segunda generación en entorno temporal, sin cuerpos ni credenciales | VRAM/contexto/modelo |
+| Cerrado M4.3 (warm) | Medición acotada de chat local | runner/orquestador | benchmark temporal saneado: warmup, dos generaciones, HTTP, validación, tokens/done_reason cuando Ollama los informa y cleanup | La última medición fue warm-start; no hay cifra cold-start sin autorización para gestionar el modelo cargado |
+| P0 | Evaluación semántica conservadora de interpretaciones locales | QA assistant/evaluación | medir por separado validez de contrato, soporte de citas y calidad factual; no promover interpretación a hecho sin evidencia adicional | Un alias válido acredita alcance, no soporte semántico total |
 | P1 | Cobertura generativa sobre repositorio público | importador/QA assistant | una importación pública con revisión, selección, hashes, respuesta y citas verificables; separar cobertura del importador de calidad de respuesta | cuota GitHub/privacidad |
 | P1 | Licencia elegida por propietario | raíz/README | licencia y metadatos coherentes | decisión legal |
 | P1 | Reglas C# de alta precisión | servicio aislado/QA | controles negativos y revisión independiente de hallazgos; mantener C# como análisis sintáctico local | falsos positivos/recursos |

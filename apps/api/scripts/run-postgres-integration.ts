@@ -593,16 +593,17 @@ async function main(): Promise<void> {
         QA_BROWSER_E2E_FIXTURE: "true",
         QA_ASSISTANT_GENERATION_ENABLED: "false",
       };
-      const startBrowserApi = (generationEnabled: boolean): ManagedProcess => {
+      const startBrowserApi = (generationMode: "disabled" | "real" | "reject"): ManagedProcess => {
         const service = new ManagedProcess(
-          `browser-e2e-product-api-${generationEnabled ? "generative" : "deterministic"}`,
+          `browser-e2e-product-api-${generationMode}`,
           node,
           ["--experimental-transform-types", "--import=./scripts/node-ts-register.mjs", "src/server.ts"],
           {
             cwd: apiDirectory,
             env: {
               ...browserApiEnvironment,
-              QA_ASSISTANT_GENERATION_ENABLED: generationEnabled ? "true" : "false",
+              QA_ASSISTANT_GENERATION_ENABLED: generationMode === "disabled" ? "false" : "true",
+              QA_BROWSER_E2E_GENERATION_MODE: generationMode,
             },
           },
           [password, serviceKey, browserSeed.password, browserSeed.outsiderPassword],
@@ -611,7 +612,7 @@ async function main(): Promise<void> {
         return service;
       };
 
-      let browserApi = startBrowserApi(false);
+      let browserApi = startBrowserApi("disabled");
       await waitForHttpService(browserApi, `http://127.0.0.1:${browserApiPort}/health`, "Temporary Browser E2E API");
       stage("browser_api_deterministic", "passed");
 
@@ -675,7 +676,7 @@ async function main(): Promise<void> {
         // recorded as an unavailable generative subcase rather than a PASS.
         stage("chat_preload", "failed");
       }
-      browserApi = startBrowserApi(true);
+      browserApi = startBrowserApi("real");
       await waitForHttpService(browserApi, `http://127.0.0.1:${browserApiPort}/health`, "Temporary generative Browser E2E API");
       const generativeResultEnvironment = {
         ...playwrightEnvironment,
@@ -688,13 +689,31 @@ async function main(): Promise<void> {
       );
       if (browserGenerationOutput.includes("QA_BROWSER_E2E_GENERATION used")) {
         stage("browser_generative", "passed");
-      } else if (browserGenerationOutput.includes("QA_BROWSER_E2E_GENERATION rejected")) {
-        stage("browser_generation_rejected", "passed");
       } else if (browserGenerationOutput.includes("QA_BROWSER_E2E_GENERATION unavailable")) {
         stage("browser_generation_unavailable", "passed");
       } else {
         throw new Error("Browser generative test completed without a declared generation outcome.");
       }
+
+      const realGenerationStop = await browserApi.stop();
+      if (realGenerationStop !== "stopped") {
+        throw new Error(`Temporary real Browser E2E API cleanup was not verified (${realGenerationStop}).`);
+      }
+      browserApi = startBrowserApi("reject");
+      await waitForHttpService(browserApi, `http://127.0.0.1:${browserApiPort}/health`, "Temporary rejected Browser E2E API");
+      const rejectedBrowserOutput = run(
+        node,
+        [resolve(repositoryRoot, "node_modules", "@playwright", "test", "cli.js"), "test", "--config=playwright.config.ts", "--grep", "generative QA"],
+        {
+          cwd: webDirectory,
+          env: { ...playwrightEnvironment, QA_BROWSER_E2E_EXPECT_GENERATION: "rejected" },
+          printOutput: true,
+        },
+      );
+      if (!rejectedBrowserOutput.includes("QA_BROWSER_E2E_GENERATION rejected")) {
+        throw new Error("Browser fallback test completed without the expected rejection marker.");
+      }
+      stage("browser_generation_rejected", "passed");
     } else {
 
       run(

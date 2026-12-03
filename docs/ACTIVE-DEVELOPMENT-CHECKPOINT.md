@@ -92,6 +92,17 @@ Límites actuales:
 - Se corrigieron tres carreras de UI: cierre prematuro del job antes de hidratar la conversación, falta de restauración de selección/conversación tras recarga y actualización tardía de un proyecto anterior tras cambiar el selector.
 - El benchmark frío/caliente separado sigue pendiente: no inferirlo de este run ni de sus tiempos de E2E.
 
+## Bloque completado: M4.3 — Fiabilidad generativa y citas con alias efímeros
+
+- El run histórico de Browser E2E `c310fe323ea546b09dfb5bc13b16730b` retuvo únicamente `generation=rejected`; no conservó la salida del modelo ni un código de rechazo. Por privacidad y por diseño, no es posible reclasificar ese rechazo retrospectivamente como un ID inventado, JSON inválido u otra causa sin especular.
+- La inspección comprobó una debilidad de contrato: el modelo recibía IDs canónicos largos y debía reproducirlos literalmente. Ahora recibe solo alias efímeros y ordenados `E1…En`; el schema JSON dinámico enumera exclusivamente esos alias. El servidor conserva y resuelve internamente identidad canónica, tipo, proyecto, análisis, revisión, archivo, líneas y hash, y rechaza alias desconocidos o duplicados.
+- El contrato exige `answerKind=evidence_backed` con al menos una cita, o `answerKind=insufficient_evidence` sin citas. En el segundo caso el servidor descarta el texto libre del modelo y guarda una limitación segura propia. La respuesta generativa sigue siendo una interpretación no verificada: no sustituye los hechos deterministas ni transforma una cita válida en prueba semántica de toda la interpretación.
+- Los rechazos disponen de códigos seguros enumerados (`invalid_json`, `unknown_citation_alias`, `duplicate_citation_alias`, etc.) en `assistant_metadata`; no contienen prompts, respuestas, IDs ni secretos. La UI muestra una explicación segura del fallback.
+- E2E HTTP real: `cf75a2b4a64dc4c12cd38ec41838e4c5`, exit 0. PostgreSQL/FastAPI temporales, migraciones 001–011, generación `used`, persistencia, recarga, RBAC y cleanup pasaron.
+- Browser E2E real: `10814b75f2eef9bb694a8833f18e1f1f`, exit 0, 64 574 ms. Chromium verificó generación real `used`, citas persistidas y recarga. El mismo run verificó por separado el fallback de rechazo mediante un proveedor de contrato disponible solo en `NODE_ENV=test` con el fixture aislado; no se presenta como inferencia de Ollama.
+- Benchmark reproducible: `2b5c84ed52e45146c6eca6fa5e2c3e06` con `qwen3.5:4b` ya cargado. Warmup 576.3 ms; primera/segunda generación aceptadas 3725.6/3287.6 ms; 927 tokens de entrada, 132/135 salida y `done_reason=stop`. El reporte JSON y Markdown saneados viven fuera del repositorio en `%LOCALAPPDATA%\Temp\sentinelops-qa-ollama-benchmark`. No hay una medición cold-start: no se descargó ni expulsó el modelo cargado del operador.
+- `npm.cmd test --workspace=@sentinelops/api` pasó con 213 pruebas, web con 23; typechecks y builds de API/web pasaron; `pytest services/ai-orchestrator/tests/test_app.py` pasó con 43 pruebas. Product Gate V2 y Reliability Gate no se ejecutaron ni se declaran aprobados.
+
 ## Bloque completado: M4.1 — E2E generativo acotado y recuperable
 
 Base del cierre: `main` en `1741270628758ab5613047968771c7c43d6ce1cb`.

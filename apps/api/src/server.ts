@@ -129,6 +129,19 @@ async function main(): Promise<void> {
   // This fixture can only be enabled by the isolated Browser E2E process;
   // production and ordinary development keep the real public GitHub fetch.
   const qaBrowserE2eFetch = browserE2eGithubFixtureFetch(process.env);
+  // The rejection path is exercised separately from real Ollama generation.
+  // It is impossible to enable outside the explicitly isolated Browser E2E
+  // process and returns no repository content or production-style response.
+  const qaBrowserE2eRejectionProvider = qaBrowserE2eFetch &&
+    process.env.QA_BROWSER_E2E_GENERATION_MODE === "reject"
+    ? {
+        explain: async () => ({
+          model: "browser-e2e-contract-fixture",
+          interpretation: "This text must not be persisted as a local explanation.",
+          citationEvidenceIds: ["browser-e2e-unknown-evidence"],
+        }),
+      }
+    : undefined;
 
   const qaAnalysisJobRunner = qaAnalysisJobRepository && sourceRepository && qaConversationRepository
     ? new QaAnalysisJobRunner(qaAnalysisJobRepository, {
@@ -178,7 +191,7 @@ async function main(): Promise<void> {
   registerQaConversationRoutes(app, qaConversationRepository);
   registerQaAssistantRoutes(app, {
     conversationStore: qaConversationRepository,
-    generationProvider: createOptionalLocalQaAssistantProvider(),
+    generationProvider: qaBrowserE2eRejectionProvider ?? createOptionalLocalQaAssistantProvider(),
   });
   registerSourceRoutes(app, sourceRepository);
   registerDocumentRoutes(app, documentRepository);

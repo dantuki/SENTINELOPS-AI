@@ -141,11 +141,11 @@ test("browser generative QA response keeps validated citations after reload", as
   const generation = process.env.QA_BROWSER_E2E_EXPECT_GENERATION ?? "unavailable";
   if (generation === "used") {
     const accepted = page.getByText(/Interpretación local: qwen3\.5:4b/u);
-    const rejected = page.getByText("La explicación local no cumplió el contrato de referencias; se conservó la respuesta determinista.");
-    await expect(accepted.or(rejected)).toBeVisible({ timeout: 110_000 });
-    console.log(await accepted.count() > 0
-      ? "QA_BROWSER_E2E_GENERATION used"
-      : "QA_BROWSER_E2E_GENERATION rejected");
+    await expect(accepted).toBeVisible({ timeout: 110_000 });
+    console.log("QA_BROWSER_E2E_GENERATION used");
+  } else if (generation === "rejected") {
+    await expect(page.getByText("La explicación local no cumplió el contrato de referencias; se conservó la respuesta determinista.")).toBeVisible({ timeout: 40_000 });
+    console.log("QA_BROWSER_E2E_GENERATION rejected");
   } else {
     await expect(page.getByText("La explicación local no estuvo disponible; se conservó la respuesta determinista.")).toBeVisible({ timeout: 40_000 });
     console.log("QA_BROWSER_E2E_GENERATION unavailable");

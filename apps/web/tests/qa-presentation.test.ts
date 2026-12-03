@@ -192,6 +192,14 @@ test("QA job and assistant presentation contracts reject malformed server state"
     limitations: [], generation: { status: "not_requested" },
   }), false);
   assert.equal(isQaAssistantResponse({ mode: "hallucinated" }), false);
+  assert.equal(isQaAssistantResponse({
+    mode: "deterministic", verified: "Hecho verificado.", citations: [], limitations: [],
+    generation: { status: "rejected", rejectionCode: "unknown_citation_alias" },
+  }), true);
+  assert.equal(isQaAssistantResponse({
+    mode: "deterministic", verified: "Hecho verificado.", citations: [], limitations: [],
+    generation: { status: "used", rejectionCode: "unknown_citation_alias" },
+  }), false);
 });
 
 test("the QA presentation contract preserves source evidence and rejects malformed data", () => {

@@ -20,6 +20,9 @@ const requiredStages = [
   "browser_api_deterministic",
   "browser_web",
   "browser_deterministic",
+  "chat_preload",
+  "browser_generative",
+  "browser_generation_rejected",
   "cleanup",
 ] as const;
 
@@ -75,7 +78,7 @@ async function main(): Promise<void> {
   const browserGenerationUnavailable = stageStatus(log, "browser_generation_unavailable");
   const passed = outcome.exitCode === 0 && outcome.spawnError === null &&
     Object.values(stages).every((status) => status === "passed") &&
-    (browserGenerative === "passed" || browserGenerationRejected === "passed" || browserGenerationUnavailable === "passed");
+    browserGenerative === "passed" && browserGenerationRejected === "passed";
   const report = {
     kind: "sentinelops_qa_browser_e2e_v1",
     runId,

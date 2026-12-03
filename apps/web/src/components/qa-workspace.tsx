@@ -83,6 +83,24 @@ function citationLocation(citation: QaAssistantResponse["citations"][number]): s
   return `${citation.filePath}:${citation.startLine}${typeof citation.endLine === "number" && citation.endLine !== citation.startLine ? `–${citation.endLine}` : ""}`;
 }
 
+function generationRejectionMessage(code: QaAssistantResponse["generation"]["rejectionCode"]): string {
+  switch (code) {
+    case "unknown_citation_alias":
+      return "La explicación local usó una referencia no autorizada; se conservó la respuesta determinista.";
+    case "duplicate_citation_alias":
+      return "La explicación local repitió una referencia; se conservó la respuesta determinista.";
+    case "missing_evidence_citation":
+    case "invalid_citation_free_limitation":
+      return "La explicación local no justificó correctamente sus referencias; se conservó la respuesta determinista.";
+    case "invalid_response_envelope":
+    case "invalid_json":
+    case "invalid_json_contract":
+    case "provider_contract":
+    default:
+      return "La explicación local no cumplió el contrato de referencias; se conservó la respuesta determinista.";
+  }
+}
+
 function isWorkspace(value: unknown): value is Workspace {
   return (
     typeof value === "object" &&
@@ -955,7 +973,7 @@ export function QaWorkspace() {
                 </p>
               ) : null}
               {message.answer?.generation.status === "unavailable" ? <p className="qa-evidence-note">La explicación local no estuvo disponible; se conservó la respuesta determinista.</p> : null}
-              {message.answer?.generation.status === "rejected" ? <p className="qa-evidence-note">La explicación local no cumplió el contrato de referencias; se conservó la respuesta determinista.</p> : null}
+              {message.answer?.generation.status === "rejected" ? <p className="qa-evidence-note">{generationRejectionMessage(message.answer.generation.rejectionCode)}</p> : null}
             </article>
           ))}
           {persistedAnalyses.map((analysis) => <HistoricalAnalysisReport key={analysis.id} analysis={analysis} />)}
