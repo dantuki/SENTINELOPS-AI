@@ -21,6 +21,7 @@ import { registerQaAnalysisJobRoutes } from "./qa-analysis-job-routes.js";
 import { createOptionalLocalQaAssistantProvider } from "./qa-assistant.js";
 import { registerQaAssistantRoutes } from "./qa-assistant-routes.js";
 import { QaConversationRepository } from "./qa-conversation-repository.js";
+import { browserE2eGithubFixtureFetch } from "./qa-browser-e2e-fixture.js";
 import { registerQaConversationRoutes } from "./qa-conversation-routes.js";
 import { isQaPersistenceSchemaReady } from "./qa-persistence.js";
 import { registerSourceRoutes } from "./source-routes.js";
@@ -125,10 +126,15 @@ async function main(): Promise<void> {
     ? new QaAnalysisJobRepository(postgresPool)
     : undefined;
 
+  // This fixture can only be enabled by the isolated Browser E2E process;
+  // production and ordinary development keep the real public GitHub fetch.
+  const qaBrowserE2eFetch = browserE2eGithubFixtureFetch(process.env);
+
   const qaAnalysisJobRunner = qaAnalysisJobRepository && sourceRepository && qaConversationRepository
     ? new QaAnalysisJobRunner(qaAnalysisJobRepository, {
         sourceStore: sourceRepository,
         conversationStore: qaConversationRepository,
+        ...(qaBrowserE2eFetch ? { fetchImpl: qaBrowserE2eFetch } : {}),
         onError: (error, jobId) => {
           if (error instanceof GithubImportError) {
             app.log.error({
@@ -159,7 +165,11 @@ async function main(): Promise<void> {
   }
 
   registerProductRoutes(app, productRepository);
-  registerQaRoutes(app, { sourceStore: sourceRepository, conversationStore: qaConversationRepository });
+  registerQaRoutes(app, {
+    sourceStore: sourceRepository,
+    conversationStore: qaConversationRepository,
+    ...(qaBrowserE2eFetch ? { fetchImpl: qaBrowserE2eFetch } : {}),
+  });
   registerQaAnalysisJobRoutes(app, {
     jobStore: qaAnalysisJobRepository,
     runner: qaAnalysisJobRunner,

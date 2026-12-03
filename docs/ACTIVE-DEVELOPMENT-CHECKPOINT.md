@@ -83,6 +83,15 @@ Límites actuales:
 
 - Ningún Product Gate V2 ni Reliability Gate se ejecutó o se declara aprobado.
 
+## Bloque completado: M4.2 — Browser E2E aislado
+
+- `npm.cmd --prefix apps/api run test:qa-browser-e2e` crea PostgreSQL, FastAPI, Fastify, Next.js, usuarios, workspaces y puertos temporales. Aplica 001–011 y elimina únicamente recursos cuya propiedad verificó. El fixture GitHub existe sólo en el fetch de la API temporal y no representa una importación pública.
+- Run comprobado: `c310fe323ea546b09dfb5bc13b16730b`, exit `0`, duración `59 604 ms`. Pasaron PostgreSQL temporal, orquestador temporal, migraciones, API/web, recorrido determinista y cleanup.
+- Chromium recorrió login real, selección autorizada, job y eventos reales, informe, símbolos/métricas, pregunta, citas, fijado, recarga, job fallido, reintento, proyecto secundario sin historial, 375/390/768/1280, teclado, usuario anónimo y usuario sin acceso. No hubo errores de consola en los casos aprobados.
+- La llamada generativa local ocurrió después de `/chat/warmup`, pero su interpretación fue `rejected` por el contrato de referencias. La UI conservó el fallback determinista y las citas validadas; esto verifica el rechazo seguro, no calidad generativa aceptada.
+- Se corrigieron tres carreras de UI: cierre prematuro del job antes de hidratar la conversación, falta de restauración de selección/conversación tras recarga y actualización tardía de un proyecto anterior tras cambiar el selector.
+- El benchmark frío/caliente separado sigue pendiente: no inferirlo de este run ni de sus tiempos de E2E.
+
 ## Bloque completado: M4.1 — E2E generativo acotado y recuperable
 
 Base del cierre: `main` en `1741270628758ab5613047968771c7c43d6ce1cb`.

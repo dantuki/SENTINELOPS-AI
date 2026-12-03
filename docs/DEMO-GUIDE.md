@@ -18,6 +18,16 @@
 7. Fija la conversación, recarga y comprueba historial, mensajes e informe.
 8. Cambia de proyecto: el historial anterior no debe aparecer. Una sesión sin permiso no debe recibir datos de otro proyecto.
 
+## Validación visual reproducible con fixture
+
+Para una demostración automatizada sin tocar 5432, `.env`, sesiones o datos habituales:
+
+```powershell
+npm.cmd --prefix apps/api run test:qa-browser-e2e
+```
+
+El comando usa Chromium, PostgreSQL/FastAPI/Fastify/Next temporales y un fixture HTTP de GitHub claramente identificado. Deja el informe JSON y un log saneado en `%LOCALAPPDATA%\Temp\sentinelops-qa-browser-e2e`; no contiene contraseñas, cookies, prompts ni respuestas completas. Un resultado `generation: rejected` significa que Ollama respondió pero el contrato de referencias lo rechazó y la UI preservó el fallback determinista; no es un resultado generativo aceptado.
+
 ## Qué no afirmar
 
 - Un hallazgo estático no demuestra vulnerabilidad explotable.

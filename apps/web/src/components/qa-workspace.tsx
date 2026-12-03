@@ -122,6 +122,16 @@ function jobStorageKey(projectId: string): string {
   return `sentinelops:qa-analysis-job:${projectId}`;
 }
 
+const workspaceStorageKey = "sentinelops:qa-workspace";
+
+function projectStorageKey(workspaceId: string): string {
+  return `sentinelops:qa-project:${workspaceId}`;
+}
+
+function conversationStorageKey(projectId: string): string {
+  return `sentinelops:qa-conversation:${projectId}`;
+}
+
 function FindingCard({ finding }: { finding: QaFinding }) {
   return (
     <article className="qa-finding-card">
@@ -400,11 +410,16 @@ export function QaWorkspace() {
     },
   ]);
   const lastSequence = useRef(0);
+  const currentProjectId = useRef(projectId);
   const selectedProject = useMemo(
     () => projects.find((project) => project.id === projectId) ?? null,
     [projectId, projects],
   );
   const activeJobIsInProgress = activeJob !== null && !isTerminalQaAnalysisJob(activeJob);
+
+  useEffect(() => {
+    currentProjectId.current = projectId;
+  }, [projectId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -415,7 +430,14 @@ export function QaWorkspace() {
         const data = response.ok ? dataArray(payload, isWorkspace) : null;
         if (!data) throw new Error("invalid workspace response");
         setWorkspaces(data);
-        setWorkspaceId((current) => current || data[0]?.id || "");
+        const storedWorkspaceId = window.sessionStorage.getItem(workspaceStorageKey);
+        const restoredWorkspaceId = data.some((workspace) => workspace.id === storedWorkspaceId)
+          ? storedWorkspaceId
+          : "";
+        if (storedWorkspaceId && !restoredWorkspaceId) {
+          window.sessionStorage.removeItem(workspaceStorageKey);
+        }
+        setWorkspaceId((current) => current || restoredWorkspaceId || data[0]?.id || "");
       } catch (error: unknown) {
         if (!(error instanceof DOMException && error.name === "AbortError")) {
           setSelectionError("No se pudieron cargar los workspaces autorizados.");
@@ -446,7 +468,16 @@ export function QaWorkspace() {
         const data = response.ok ? dataArray(payload, isProject) : null;
         if (!data) throw new Error("invalid project response");
         setProjects(data);
-        setProjectId((current) => data.some((project) => project.id === current) ? current : data[0]?.id || "");
+        const storedProjectId = window.sessionStorage.getItem(projectStorageKey(workspaceId));
+        const restoredProjectId = data.some((project) => project.id === storedProjectId)
+          ? storedProjectId
+          : "";
+        if (storedProjectId && !restoredProjectId) {
+          window.sessionStorage.removeItem(projectStorageKey(workspaceId));
+        }
+        setProjectId((current) => data.some((project) => project.id === current)
+          ? current
+          : restoredProjectId || data[0]?.id || "");
       } catch (error: unknown) {
         if (!(error instanceof DOMException && error.name === "AbortError")) {
           setSelectionError("No se pudieron cargar los proyectos autorizados.");
@@ -469,13 +500,16 @@ export function QaWorkspace() {
         ? payload.data.filter(isConversation)
         : null;
       if (!data) {
+        if (currentProjectId.current !== nextProjectId) return;
         setConversations([]);
         setHistoryError(messageForQaApiFailure(response.status, payload));
         return;
       }
+      if (currentProjectId.current !== nextProjectId) return;
       setConversations(data);
       setHistoryError("");
     } catch {
+      if (currentProjectId.current !== nextProjectId) return;
       setConversations([]);
       setHistoryError("No se pudo cargar el historial persistente.");
     }
@@ -486,6 +520,22 @@ export function QaWorkspace() {
   // The project is the only external input for the history fetch.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
+
+  useEffect(() => {
+    if (!projectId || activeConversationId || conversations.length === 0) return;
+    const storedConversationId = window.sessionStorage.getItem(conversationStorageKey(projectId));
+    if (!storedConversationId) return;
+    const conversation = conversations.find((candidate) => candidate.id === storedConversationId);
+    if (!conversation) {
+      window.sessionStorage.removeItem(conversationStorageKey(projectId));
+      return;
+    }
+    // The stored value is only a client-side selection hint. openConversation
+    // reauthorizes and reloads every message and report from the API.
+    void openConversation(conversation);
+  // Restore only when the authorized history for the selected project arrives.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeConversationId, conversations, projectId]);
 
   useEffect(() => {
     if (!projectId) {
@@ -517,7 +567,7 @@ export function QaWorkspace() {
         if (!response.ok || !isQaAnalysisJob(job) || !Array.isArray(events) || !events.every(isQaAnalysisJobEvent)) {
           throw new Error(String(response.status));
         }
-        if (stopped) return;
+        if (stopped || currentProjectId.current !== projectId) return;
         setActiveJob(job);
         if (events.length > 0) {
           lastSequence.current = events.at(-1)?.sequence ?? lastSequence.current;
@@ -529,10 +579,10 @@ export function QaWorkspace() {
         }
         if (job.status === "completed" || job.status === "failed") {
           window.sessionStorage.removeItem(jobStorageKey(projectId));
-          setActiveJobId("");
-          setActiveJob(null);
-          setIsImporting(false);
           if (job.status === "failed") {
+            setActiveJobId("");
+            setActiveJob(null);
+            setIsImporting(false);
             setImportError(job.errorMessage ?? "El análisis no pudo completarse. Puedes iniciar uno nuevo.");
             return;
           }
@@ -544,8 +594,9 @@ export function QaWorkspace() {
             if (!conversation.ok || !detail || !Array.isArray(detail.messages) || !detail.messages.every(isConversationMessage) || !Array.isArray(detail.analyses) || !detail.analyses.every(isQaPersistedAnalysis)) {
               throw new Error("completed QA job detail unavailable");
             }
-            if (!stopped) {
-              setActiveConversationId(job.conversationId);
+          if (!stopped && currentProjectId.current === projectId) {
+            setActiveConversationId(job.conversationId);
+              window.sessionStorage.setItem(conversationStorageKey(projectId), job.conversationId);
               setPersistedAnalyses(detail.analyses);
               setMessages(detail.messages.map((message) => ({
                 id: message.id,
@@ -554,6 +605,14 @@ export function QaWorkspace() {
                 ...(answerFromConversationMessage(message) ? { answer: answerFromConversationMessage(message) } : {}),
               })));
             }
+          }
+          // Keep this effect alive while the durable conversation is fetched.
+          // Clearing activeJobId earlier tears down the effect and marks it as
+          // stopped before the report and its messages can be displayed.
+          if (!stopped && currentProjectId.current === projectId) {
+            setActiveJobId("");
+            setActiveJob(null);
+            setIsImporting(false);
           }
           return;
         }
@@ -574,7 +633,16 @@ export function QaWorkspace() {
   }, [activeJobId, projectId]);
 
   function selectProject(nextProjectId: string) {
+    currentProjectId.current = nextProjectId;
+    if (workspaceId && nextProjectId) {
+      window.sessionStorage.setItem(projectStorageKey(workspaceId), nextProjectId);
+    }
     setProjectId(nextProjectId);
+    setConversations([]);
+    setActiveJobId("");
+    setActiveJob(null);
+    setJobEvents([]);
+    setIsImporting(false);
     setPersistedAnalyses([]);
     setActiveConversationId("");
     setImportError("");
@@ -596,8 +664,9 @@ export function QaWorkspace() {
 
   async function openConversation(conversation: QaConversation) {
     if (!projectId || conversation.id === activeConversationId) return;
+    const conversationProjectId = projectId;
     try {
-      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/qa/conversations/${encodeURIComponent(conversation.id)}`, { cache: "no-store" });
+      const response = await fetch(`/api/projects/${encodeURIComponent(conversationProjectId)}/qa/conversations/${encodeURIComponent(conversation.id)}`, { cache: "no-store" });
       const payload: unknown = await response.json();
       const data = response.ok && payload && typeof payload === "object" && "data" in payload && typeof payload.data === "object" && payload.data !== null
         ? payload.data as { messages?: unknown; analyses?: unknown }
@@ -609,7 +678,9 @@ export function QaWorkspace() {
         !Array.isArray(data.analyses) ||
         !data.analyses.every(isQaPersistedAnalysis)
       ) throw new Error("invalid history");
+      if (currentProjectId.current !== conversationProjectId) return;
       setActiveConversationId(conversation.id);
+      window.sessionStorage.setItem(conversationStorageKey(conversationProjectId), conversation.id);
       setPersistedAnalyses(data.analyses);
       setMessages(data.messages.map((message) => ({
         id: message.id,
@@ -619,6 +690,7 @@ export function QaWorkspace() {
       })));
       setHistoryError("");
     } catch {
+      if (currentProjectId.current !== conversationProjectId) return;
       setHistoryError("No se pudo abrir esta conversación. Verifica que sigues teniendo acceso al proyecto.");
     }
   }
@@ -641,6 +713,7 @@ export function QaWorkspace() {
   async function importRepository(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!projectId || isImporting || activeJobId) return;
+    const importProjectId = projectId;
     const payload = {
       repositoryUrl: repositoryUrl.trim(),
       ...(activeConversationId ? { conversationId: activeConversationId } : {}),
@@ -653,7 +726,7 @@ export function QaWorkspace() {
     setIsImporting(true);
     setImportError("");
     try {
-      const response = await fetch(`/api/projects/${encodeURIComponent(projectId)}/qa/jobs`, {
+      const response = await fetch(`/api/projects/${encodeURIComponent(importProjectId)}/qa/jobs`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -661,6 +734,7 @@ export function QaWorkspace() {
       const responseBody: unknown = await response.json();
       const responsePayload = dataObject(responseBody);
       const job = responsePayload?.job;
+      if (currentProjectId.current !== importProjectId) return;
       if (!response.ok || !isQaAnalysisJob(job)) {
         setImportError(messageForQaApiFailure(response.status, responseBody));
         setIsImporting(false);
@@ -671,13 +745,14 @@ export function QaWorkspace() {
       lastSequence.current = 0;
       setActiveJob(job);
       setActiveJobId(job.id);
-      window.sessionStorage.setItem(jobStorageKey(projectId), job.id);
+      window.sessionStorage.setItem(jobStorageKey(importProjectId), job.id);
       setMessages((current) => [...current, {
         id: `job-${job.id}`,
         role: "user",
         text: payload.repositoryUrl,
       }]);
     } catch (error: unknown) {
+      if (currentProjectId.current !== importProjectId) return;
       const status = Number(error instanceof Error ? error.message : NaN);
       setImportError(messageForQaApiFailure(status));
       setIsImporting(false);
@@ -689,11 +764,12 @@ export function QaWorkspace() {
     const trimmed = question.trim();
     const analysis = persistedAnalyses[0];
     if (!trimmed || !analysis || !activeConversationId || !projectId || isAsking) return;
+    const questionProjectId = projectId;
     setIsAsking(true);
     setHistoryError("");
     try {
       const response = await fetch(
-        `/api/projects/${encodeURIComponent(projectId)}/qa/conversations/${encodeURIComponent(activeConversationId)}/assistant`,
+        `/api/projects/${encodeURIComponent(questionProjectId)}/qa/conversations/${encodeURIComponent(activeConversationId)}/assistant`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -704,6 +780,7 @@ export function QaWorkspace() {
       const payload = dataObject(responseBody);
       const answer = payload?.answer;
       const persistedMessages = payload?.messages;
+      if (currentProjectId.current !== questionProjectId) return;
       if (!response.ok || !isQaAssistantResponse(answer) || !persistedMessages || typeof persistedMessages !== "object") {
         if (!response.ok) {
           setHistoryError(messageForQaApiFailure(response.status, responseBody));
@@ -730,6 +807,7 @@ export function QaWorkspace() {
       setQuestion("");
       await loadConversations();
     } catch (error: unknown) {
+      if (currentProjectId.current !== questionProjectId) return;
       const status = Number(error instanceof Error ? error.message : Number.NaN);
       setHistoryError(messageForQaApiFailure(status));
     } finally {
@@ -761,7 +839,19 @@ export function QaWorkspace() {
         <section className="qa-context" aria-label="Proyecto seleccionado">
           <p className="qa-kicker">CONTEXTO DE ANÁLISIS</p>
           <label htmlFor="qa-workspace">Workspace</label>
-          <select id="qa-workspace" value={workspaceId} onChange={(event) => setWorkspaceId(event.target.value)} disabled={loadingSelection || workspaces.length === 0}>
+          <select id="qa-workspace" value={workspaceId} onChange={(event) => {
+            const nextWorkspaceId = event.target.value;
+            if (nextWorkspaceId) {
+              window.sessionStorage.setItem(workspaceStorageKey, nextWorkspaceId);
+            }
+            currentProjectId.current = "";
+            setProjectId("");
+            setConversations([]);
+            setActiveConversationId("");
+            setPersistedAnalyses([]);
+            setMessages([{ id: `workspace-${nextWorkspaceId}`, role: "assistant", text: "Selecciona un proyecto para iniciar un análisis de QA." }]);
+            setWorkspaceId(nextWorkspaceId);
+          }} disabled={loadingSelection || workspaces.length === 0}>
             <option value="">{loadingSelection ? "Cargando..." : "Sin workspaces"}</option>
             {workspaces.map((workspace) => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
           </select>

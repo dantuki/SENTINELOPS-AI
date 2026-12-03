@@ -2,7 +2,7 @@
 
 | Prioridad | Objetivo | Área probable | Aceptación y pruebas | Riesgo |
 | --- | --- | --- | --- | --- |
-| P0 | Browser E2E QA aislado | web, proxy, API temporal | login→importación→informe→pregunta→fijar→recargar sin mezcla de proyectos, sobre stack temporal | cookies/CSRF |
+| Cerrado M4.2 | Browser E2E QA aislado | web, proxy, API temporal | PASS Chromium aislado: login→importación→informe→pregunta→fijar→recargar, rechazo seguro de generación y sin mezcla de proyectos | Fixture HTTP, no cobertura GitHub pública |
 | P0 | Medición controlada de frío/caliente de chat | runner/orquestador | registrar latencia de `chat/warmup` y primera/segunda generación en entorno temporal, sin cuerpos ni credenciales | VRAM/contexto/modelo |
 | P1 | Cobertura generativa sobre repositorio público | importador/QA assistant | una importación pública con revisión, selección, hashes, respuesta y citas verificables; separar cobertura del importador de calidad de respuesta | cuota GitHub/privacidad |
 | P1 | Licencia elegida por propietario | raíz/README | licencia y metadatos coherentes | decisión legal |

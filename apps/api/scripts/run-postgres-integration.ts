@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFile, unlink } from "node:fs/promises";
+import { mkdir, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -25,6 +25,9 @@ import {
   type CommandResult,
 } from "./inc001-runner-lifecycle.js";
 import { ManagedProcess } from "./managed-process.js";
+import { AuthRepository } from "../src/auth-repository.js";
+import { ProductRepository } from "../src/product-repository.js";
+import { QA_BROWSER_E2E_FIXTURE_REPOSITORY } from "../src/qa-browser-e2e-fixture.js";
 
 const image = POSTGRES_IMAGE;
 const database = `sentinelops_phase31_isolation_${Date.now()}`;
@@ -46,12 +49,96 @@ const pythonExecutable = resolve(
 const migrations = ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011"];
 const termination = new TerminationController();
 const generativeE2e = process.env.QA_ASSISTANT_REAL_E2E === "true";
+const browserE2e = process.env.QA_BROWSER_E2E === "true";
 
 function stage(name: string, status: "passed" | "failed"): void {
-  if (generativeE2e) {
+  if (generativeE2e || browserE2e) {
     // The wrapper turns these bounded markers into a retained report without
     // recording fixtures, passwords, tokens, or generated prose.
     console.log(`QA_GENERATIVE_E2E_STAGE ${name} ${status}`);
+  }
+}
+
+async function waitForHttpService(process_: ManagedProcess, url: string, label: string): Promise<void> {
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    if (process_.exitCode !== undefined) {
+      throw new Error(`${label} exited before it became ready (exit ${process_.exitCode}).`);
+    }
+    try {
+      const response = await fetch(url, { signal: AbortSignal.timeout(1_000), redirect: "manual" });
+      if (response.status >= 200 && response.status < 500) return;
+    } catch {
+      // The temporary process may still be binding its loopback port.
+    }
+    await delay(200);
+  }
+  throw new Error(`${label} did not become ready within 45 seconds.`);
+}
+
+interface BrowserE2eSeed {
+  email: string;
+  password: string;
+  outsiderEmail: string;
+  outsiderPassword: string;
+  workspaceName: string;
+  primaryProjectName: string;
+  secondaryProjectName: string;
+  primaryProjectId: string;
+}
+
+async function seedBrowserE2e(
+  port: number,
+  suffix: string,
+): Promise<BrowserE2eSeed> {
+  const pool = new Pool({
+    host: "127.0.0.1",
+    port,
+    database,
+    user,
+    password,
+    max: 1,
+    connectionTimeoutMillis: 2_000,
+    statement_timeout: 2_000,
+    query_timeout: 2_500,
+  });
+  const browserPassword = `Browser-${randomBytes(18).toString("base64url")}`;
+  const outsiderPassword = `Browser-${randomBytes(18).toString("base64url")}`;
+  const ownerEmail = `browser-owner-${suffix}@example.test`;
+  const outsiderEmail = `browser-outsider-${suffix}@example.test`;
+  try {
+    const auth = new AuthRepository(pool);
+    const owner = await auth.createInitialAdmin(ownerEmail, browserPassword, {});
+    await auth.createUser(outsiderEmail, outsiderPassword, owner.id, {});
+    const product = new ProductRepository(pool);
+    const workspaceName = "Browser E2E Workspace";
+    const workspace = await product.createWorkspace({
+      slug: `browser-e2e-${suffix}`,
+      name: workspaceName,
+    }, owner.id);
+    const primaryProjectName = "Browser E2E Primary";
+    const secondaryProjectName = "Browser E2E Secondary";
+    const primary = await product.createProject(workspace.id, {
+      slug: `primary-${suffix}`,
+      name: primaryProjectName,
+    }, owner.id);
+    const secondary = await product.createProject(workspace.id, {
+      slug: `secondary-${suffix}`,
+      name: secondaryProjectName,
+    }, owner.id);
+    if (!primary || !secondary) throw new Error("Could not create isolated Browser E2E projects.");
+    return {
+      email: ownerEmail,
+      password: browserPassword,
+      outsiderEmail,
+      outsiderPassword,
+      workspaceName,
+      primaryProjectName,
+      secondaryProjectName,
+      primaryProjectId: primary.id,
+    };
+  } finally {
+    await pool.end();
   }
 }
 
@@ -153,7 +240,7 @@ async function waitForPythonAstService(process_: ManagedProcess, port: number): 
 }
 
 async function warmUpChatForGenerativeE2e(port: number, serviceKey: string): Promise<void> {
-  if (!generativeE2e) return;
+  if (!generativeE2e && !browserE2e) return;
   const response = await fetch(`http://127.0.0.1:${port}/chat/warmup`, {
     method: "POST",
     headers: { authorization: `Bearer ${serviceKey}` },
@@ -172,6 +259,19 @@ async function warmUpChatForGenerativeE2e(port: number, serviceKey: string): Pro
   ) {
     throw new Error("Temporary chat preload returned an invalid response.");
   }
+}
+
+async function removeOwnedNextTypeIncludes(webDirectory: string, distDirectory: string): Promise<void> {
+  if (!/^\.next-browser-e2e-[a-f0-9]{32}$/u.test(distDirectory)) {
+    throw new Error("Refusing to edit tsconfig for an unrecognized Browser E2E build directory.");
+  }
+  const tsconfigPath = resolve(webDirectory, "tsconfig.json");
+  const contents = await readFile(tsconfigPath, "utf8");
+  const escaped = distDirectory.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const filtered = contents
+    .replace(new RegExp(`^\\s*"${escaped}/types/\\*\\*/\\*.ts",?\\r?\\n`, "gmu"), "")
+    .replace(new RegExp(`^\\s*"${escaped}/dev/types/\\*\\*/\\*.ts",?\\r?\\n`, "gmu"), "");
+  if (filtered !== contents) await writeFile(tsconfigPath, filtered, "utf8");
 }
 
 async function waitForPostgres(port: number): Promise<void> {
@@ -342,6 +442,8 @@ async function main(): Promise<void> {
   let operationError: unknown = null;
   let cidfile: string | null = null;
   let pythonAstService: ManagedProcess | null = null;
+  const browserServices: ManagedProcess[] = [];
+  let browserDistDir: string | null = null;
   let pythonAstStopState: "stopped" | "failed" | "unknown" | null = null;
   let cleanupResult: ReturnType<typeof cleanupTemporaryPostgresContainer> | null =
     null;
@@ -446,8 +548,10 @@ async function main(): Promise<void> {
     );
     await waitForPythonAstService(pythonAstService, pythonAstPort);
     stage("temporary_orchestrator", "passed");
-    await warmUpChatForGenerativeE2e(pythonAstPort, serviceKey);
-    if (generativeE2e) stage("chat_preload", "passed");
+    if (generativeE2e) {
+      await warmUpChatForGenerativeE2e(pythonAstPort, serviceKey);
+      stage("chat_preload", "passed");
+    }
 
     // This builds SentinelOps' own parser only; it never restores, builds, or
     // executes the imported repository fixture.
@@ -472,38 +576,185 @@ async function main(): Promise<void> {
     await verifyMigrations(port);
     stage("migrations_001_011", "passed");
 
-    run(
-      node,
-      [
-        "--experimental-transform-types",
-        "--import=./scripts/node-ts-register.mjs",
-        "--test",
-        "--test-concurrency=1",
-        "--test-reporter=spec",
-        "tests/project-isolation.integration.test.ts",
-        "tests/security.integration.test.ts",
-      ],
-      { cwd: apiDirectory, env, printOutput: true },
-    );
-    stage("authentication_and_isolation", "passed");
-    run(
-      node,
-      [
-        "--experimental-transform-types",
-        "--import=./scripts/node-ts-register.mjs",
-        "--test",
-        "--test-concurrency=1",
-        "--test-reporter=spec",
-        "tests/qa-code-intelligence.integration.test.ts",
-      ],
-      { cwd: apiDirectory, env, printOutput: true },
-    );
-    stage(generativeE2e ? "generation_persistence_and_reload" : "qa_persistence_and_reload", "passed");
+    if (browserE2e) {
+      const browserApiPort = await findFreeLoopbackPort();
+      const browserWebPort = await findFreeLoopbackPort();
+      const browserSeed = await seedBrowserE2e(port, runId.slice(0, 12));
+      const browserArtifactDirectory = resolve(tmpdir(), `sentinelops-qa-browser-e2e-${runId}`);
+      browserDistDir = `.next-browser-e2e-${runId}`;
+      await mkdir(browserArtifactDirectory, { recursive: true });
+      const browserApiEnvironment: NodeJS.ProcessEnv = {
+        ...env,
+        NODE_ENV: "test",
+        API_HOST: "127.0.0.1",
+        API_PORT: String(browserApiPort),
+        APP_ORIGIN: `http://127.0.0.1:${browserWebPort}`,
+        SESSION_COOKIE_SECURE: "false",
+        QA_BROWSER_E2E_FIXTURE: "true",
+        QA_ASSISTANT_GENERATION_ENABLED: "false",
+      };
+      const startBrowserApi = (generationEnabled: boolean): ManagedProcess => {
+        const service = new ManagedProcess(
+          `browser-e2e-product-api-${generationEnabled ? "generative" : "deterministic"}`,
+          node,
+          ["--experimental-transform-types", "--import=./scripts/node-ts-register.mjs", "src/server.ts"],
+          {
+            cwd: apiDirectory,
+            env: {
+              ...browserApiEnvironment,
+              QA_ASSISTANT_GENERATION_ENABLED: generationEnabled ? "true" : "false",
+            },
+          },
+          [password, serviceKey, browserSeed.password, browserSeed.outsiderPassword],
+        );
+        browserServices.push(service);
+        return service;
+      };
+
+      let browserApi = startBrowserApi(false);
+      await waitForHttpService(browserApi, `http://127.0.0.1:${browserApiPort}/health`, "Temporary Browser E2E API");
+      stage("browser_api_deterministic", "passed");
+
+      const webDirectory = resolve(repositoryRoot, "apps", "web");
+      const nextBinary = resolve(repositoryRoot, "node_modules", "next", "dist", "bin", "next");
+      const webEnvironment: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        NODE_ENV: "production",
+        PRODUCT_API_URL: `http://127.0.0.1:${browserApiPort}`,
+        SENTINELOPS_NEXT_DIST_DIR: browserDistDir,
+      };
+      // Next owns this explicitly named distDir and it is removed only after
+      // the matching test server is stopped.
+      run(node, [nextBinary, "build"], { cwd: webDirectory, env: webEnvironment, printOutput: true });
+      const browserWeb = new ManagedProcess(
+        "browser-e2e-next-web",
+        node,
+        [nextBinary, "start", "--hostname", "127.0.0.1", "--port", String(browserWebPort)],
+        { cwd: webDirectory, env: webEnvironment },
+        [password, browserSeed.password, browserSeed.outsiderPassword],
+      );
+      browserServices.push(browserWeb);
+      await waitForHttpService(browserWeb, `http://127.0.0.1:${browserWebPort}/login`, "Temporary Browser E2E web");
+      stage("browser_web", "passed");
+
+      const playwrightEnvironment: NodeJS.ProcessEnv = {
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        QA_BROWSER_E2E_URL: `http://127.0.0.1:${browserWebPort}`,
+        QA_BROWSER_E2E_EMAIL: browserSeed.email,
+        QA_BROWSER_E2E_PASSWORD: browserSeed.password,
+        QA_BROWSER_E2E_OUTSIDER_EMAIL: browserSeed.outsiderEmail,
+        QA_BROWSER_E2E_OUTSIDER_PASSWORD: browserSeed.outsiderPassword,
+        QA_BROWSER_E2E_WORKSPACE_NAME: browserSeed.workspaceName,
+        QA_BROWSER_E2E_PRIMARY_PROJECT_NAME: browserSeed.primaryProjectName,
+        QA_BROWSER_E2E_SECONDARY_PROJECT_NAME: browserSeed.secondaryProjectName,
+        QA_BROWSER_E2E_PRIMARY_PROJECT_ID: browserSeed.primaryProjectId,
+        QA_BROWSER_E2E_REPOSITORY_URL: QA_BROWSER_E2E_FIXTURE_REPOSITORY,
+        QA_BROWSER_E2E_ARTIFACT_DIR: browserArtifactDirectory,
+      };
+      run(
+        node,
+        [resolve(repositoryRoot, "node_modules", "@playwright", "test", "cli.js"), "test", "--config=playwright.config.ts", "--grep", "deterministic|unavailable API"],
+        { cwd: webDirectory, env: playwrightEnvironment, printOutput: true },
+      );
+      stage("browser_deterministic", "passed");
+
+      const deterministicStop = await browserApi.stop();
+      if (deterministicStop !== "stopped") {
+        throw new Error(`Temporary deterministic Browser E2E API cleanup was not verified (${deterministicStop}).`);
+      }
+
+      let expectedGeneration = "unavailable";
+      try {
+        await warmUpChatForGenerativeE2e(pythonAstPort, serviceKey);
+        expectedGeneration = "used";
+        stage("chat_preload", "passed");
+      } catch {
+        // The browser still exercises the safe deterministic fallback. This is
+        // recorded as an unavailable generative subcase rather than a PASS.
+        stage("chat_preload", "failed");
+      }
+      browserApi = startBrowserApi(true);
+      await waitForHttpService(browserApi, `http://127.0.0.1:${browserApiPort}/health`, "Temporary generative Browser E2E API");
+      const generativeResultEnvironment = {
+        ...playwrightEnvironment,
+        QA_BROWSER_E2E_EXPECT_GENERATION: expectedGeneration,
+      };
+      const browserGenerationOutput = run(
+        node,
+        [resolve(repositoryRoot, "node_modules", "@playwright", "test", "cli.js"), "test", "--config=playwright.config.ts", "--grep", "generative QA"],
+        { cwd: webDirectory, env: generativeResultEnvironment, printOutput: true },
+      );
+      if (browserGenerationOutput.includes("QA_BROWSER_E2E_GENERATION used")) {
+        stage("browser_generative", "passed");
+      } else if (browserGenerationOutput.includes("QA_BROWSER_E2E_GENERATION rejected")) {
+        stage("browser_generation_rejected", "passed");
+      } else if (browserGenerationOutput.includes("QA_BROWSER_E2E_GENERATION unavailable")) {
+        stage("browser_generation_unavailable", "passed");
+      } else {
+        throw new Error("Browser generative test completed without a declared generation outcome.");
+      }
+    } else {
+
+      run(
+        node,
+        [
+          "--experimental-transform-types",
+          "--import=./scripts/node-ts-register.mjs",
+          "--test",
+          "--test-concurrency=1",
+          "--test-reporter=spec",
+          "tests/project-isolation.integration.test.ts",
+          "tests/security.integration.test.ts",
+        ],
+        { cwd: apiDirectory, env, printOutput: true },
+      );
+      stage("authentication_and_isolation", "passed");
+      run(
+        node,
+        [
+          "--experimental-transform-types",
+          "--import=./scripts/node-ts-register.mjs",
+          "--test",
+          "--test-concurrency=1",
+          "--test-reporter=spec",
+          "tests/qa-code-intelligence.integration.test.ts",
+        ],
+        { cwd: apiDirectory, env, printOutput: true },
+      );
+      stage(generativeE2e ? "generation_persistence_and_reload" : "qa_persistence_and_reload", "passed");
+    }
     throwIfTerminated();
     console.log("Isolated PostgreSQL migrations and integration tests passed.");
   } catch (error: unknown) {
     operationError = error;
   } finally {
+    for (const service of [...browserServices].reverse()) {
+      const stopState = await service.stop();
+      if (stopState !== "stopped") {
+        operationError ??= new Error(
+          `Temporary Browser E2E service cleanup was not verified (${service.label}: ${stopState}).`,
+        );
+      }
+    }
+    if (browserDistDir !== null) {
+      const webDirectory = resolve(repositoryRoot, "apps", "web");
+      const ownedDistDir = resolve(webDirectory, browserDistDir);
+      if (
+        /^\.next-browser-e2e-[a-f0-9]{32}$/u.test(browserDistDir) &&
+        ownedDistDir.startsWith(`${webDirectory}${process.platform === "win32" ? "\\" : "/"}`)
+      ) {
+        try {
+          await rm(ownedDistDir, { recursive: true, force: true });
+          await removeOwnedNextTypeIncludes(webDirectory, browserDistDir);
+        } catch {
+          operationError ??= new Error("Could not remove the owned temporary Next.js build directory.");
+        }
+      } else {
+        operationError ??= new Error("Refusing to remove an unrecognized Browser E2E build directory.");
+      }
+    }
     if (pythonAstService) {
       pythonAstStopState = await pythonAstService.stop();
       // Uvicorn may flush the final request log while its process is being
